@@ -85,6 +85,7 @@ namespace OmniVCamController
         private void ClearInteractiveRuntime(bool clearTriggerRequests = true)
         {
             ResetInteractiveDefaultAutoSwitch();
+            interactiveQueueEditTask = null;
             SetInteractiveObsPlayback(null);
             interactiveActive = false;
             ResetInteractivePlaybackWatchdog();
@@ -285,12 +286,15 @@ namespace OmniVCamController
             if (!interactiveActive && interactiveTriggerRequests.Count == 0) BeginInteractiveMode();
 
             var triggerRequest = comboRequest ?? new InteractiveTriggerRequest { Entries = entries };
+            BindInteractiveQueueRequest(triggerRequest, route);
             triggerRequest.RouteName = route.Name;
             triggerRequest.ProjectGroupVersion = interactiveProjectGroupVersion;
             triggerRequest.ProjectGroupId = activeInteractiveProjectGroupId;
             triggerRequest.Immediate = route.Immediate;
             triggerRequest.Source = source;
             interactiveTriggerRequests.Enqueue(triggerRequest);
+            SortInteractiveTriggerQueue();
+            if (interactiveProtectedHandoff?.Request.IsProjectInvocation == true) ScheduleInteractiveQueueEdit(null, false);
             if (interactiveProtectedHandoff != null && !interactiveProtectedHandoff.Request.IsGroupTransition &&
                 interactiveProtectedHandoff.Request.Entries.All(entry => entry.IsGroupDefault))
                 CancelInteractiveProtectedHandoff();
@@ -326,12 +330,19 @@ namespace OmniVCamController
                 while (interactiveWindowOpen && !closingMainForm && windowVersion == interactiveWindowVersion &&
                     cancellationVersion == interactiveTriggerCancellationVersion && interactiveTriggerRequests.Count > 0)
                 {
+                    await WaitForInteractiveQueueEditsAsync();
+                    // The wait may span a stop or a window reopen. Recheck ownership
+                    // before taking a trigger belonging to the replacement session.
+                    if (!interactiveWindowOpen || closingMainForm || windowVersion != interactiveWindowVersion ||
+                        cancellationVersion != interactiveTriggerCancellationVersion) return;
+                    if (interactiveTriggerRequests.Count == 0) break;
                     InteractiveTriggerRequest request = interactiveTriggerRequests.Dequeue();
                     interactiveProcessingTrigger = request;
                     try
                     {
                         if (IsStaleInteractiveGroupRequest(request)) continue;
                         bool verified = await VerifyInteractivePlaybackAsync();
+                        await WaitForInteractiveQueueEditsAsync();
                         if (!interactiveWindowOpen || closingMainForm || windowVersion != interactiveWindowVersion ||
                             cancellationVersion != interactiveTriggerCancellationVersion) return;
                         if (IsStaleInteractiveGroupRequest(request)) continue;
@@ -471,6 +482,7 @@ namespace OmniVCamController
 
             foreach (InteractivePlaybackEntry entry in request.Entries) interactiveQueue.Enqueue(entry);
             if (arbitraryGroup && replaced != null) MarkInteractivePhasedReplacement(interactiveQueue.Peek(), replaced);
+            ReorderInteractiveStagedQueue();
             await EnsureInteractiveNextQueuedAsync();
         }
 
@@ -490,6 +502,7 @@ namespace OmniVCamController
         {
             int version = interactiveRuntimeVersion;
             if (!interactiveActive || interactiveNeedsStatusCheck || interactivePending != null) return;
+            ExchangeInteractiveProtectedDestination();
             QueueInteractivePhasedContinuation();
             QueueInteractiveGroupContinuation();
             QueueInteractiveGroupDefaultIfNeeded();
@@ -585,6 +598,7 @@ namespace OmniVCamController
                 {
                     IsGroupDefault = groupLoop?.IsGroupDefault == true,
                     DefaultPlaybackId = groupLoop?.DefaultPlaybackId ?? Guid.Empty,
+                    QueueRequest = groupLoop?.QueueRequest,
                     ObsPlayback = groupLoop?.ObsPlayback,
                     MediaId = media.RuntimeId,
                     PlaybackUnitId = playbackUnitId,
@@ -652,7 +666,7 @@ namespace OmniVCamController
             private readonly FlowLayoutPanel routeButtons = new FlowLayoutPanel();
             private TableLayoutPanel rootPanel;
             private readonly Font activeGroupFont;
-            private readonly TextBox queueBox = new TextBox();
+            private readonly ListView queueView = new ListView();
             private readonly TextBox operationBox = new TextBox();
             private readonly Label connectionLabel = new Label();
             private readonly CheckBox hotkeysEnabledBox = new CheckBox { AutoSize = true, Margin = new Padding(12, 6, 0, 0) };
@@ -717,7 +731,7 @@ namespace OmniVCamController
                 root.Controls.Add(lists, 0, 4);
 
                 var bottom = new SplitContainer { Size = new Size(1100, 400), Dock = DockStyle.Fill, Orientation = Orientation.Vertical, SplitterDistance = 550 };
-                bottom.Panel1.Controls.Add(BuildTextPanel(T("InteractiveQueuePanel"), queueBox, true));
+                bottom.Panel1.Controls.Add(BuildInteractiveQueuePanel());
                 bottom.Panel2.Controls.Add(BuildTextPanel(T("InteractiveOperations"), operationBox, true));
                 root.Controls.Add(bottom, 0, 5);
 
@@ -733,6 +747,7 @@ namespace OmniVCamController
                 routeView.Columns.Add(T("InteractiveCombinations"), 430);
                 routeView.Columns.Add(T("InteractiveObsStartSceneColumn"), 180);
                 routeView.Columns.Add(T("InteractiveObsEndSceneColumn"), 180);
+                routeView.Columns.Add(T("InteractivePriority"), 80);
                 routeView.DoubleClick += (_, __) => TriggerSelected(T("InteractiveDoubleClickedProject"));
             }
 
@@ -863,6 +878,7 @@ namespace OmniVCamController
                         row.SubItems.Add(owner.DescribeRoute(route));
                         row.SubItems.Add(owner.DescribeInteractiveObsScene(route, true));
                         row.SubItems.Add(owner.DescribeInteractiveObsScene(route, false));
+                        row.SubItems.Add(route.Priority.ToString());
                         row.Tag = route;
                         routeView.Items.Add(row);
 
@@ -890,7 +906,7 @@ namespace OmniVCamController
             public void RefreshRuntime()
             {
                 if (IsDisposed) return;
-                queueBox.Text = owner.DescribeInteractiveQueue();
+                RefreshInteractiveQueueView();
             }
 
             public void AppendOperation(string text)
@@ -1209,6 +1225,7 @@ namespace OmniVCamController
                 new XAttribute("immediate", route.Immediate ? "1" : "0"),
                 new XAttribute("comboEnabled", route.ComboEnabled ? "1" : "0"),
                 new XAttribute("ignoreRetriggerWhilePlaying", route.IgnoreRetriggerWhilePlaying ? "1" : "0"),
+                new XAttribute("priority", route.Priority),
                 new XAttribute("hotkey", route.Hotkey == null ? string.Empty : route.Hotkey.KeyCode.ToString()),
                 new XAttribute("modifiers", route.Hotkey == null ? string.Empty : route.Hotkey.Modifiers.ToString()),
                 new XAttribute("selection", route.RandomOrder ? "random" : "sequential"),
@@ -1233,6 +1250,7 @@ namespace OmniVCamController
                 Immediate = GetAttribute(element, "immediate", "0") == "1",
                 ComboEnabled = GetAttribute(element, "comboEnabled", "0") == "1",
                 IgnoreRetriggerWhilePlaying = GetAttribute(element, "ignoreRetriggerWhilePlaying", "0") == "1",
+                Priority = GetInteractiveSelectionInt(element, "priority", 0, 0, 9999),
                 Hotkey = ParseInteractiveHotkey(GetAttribute(element, "hotkey", string.Empty),
                     GetAttribute(element, "modifiers", string.Empty)),
                 RandomOrder = !string.Equals(GetAttribute(element, "selection", "random"), "sequential", StringComparison.OrdinalIgnoreCase),
@@ -1329,6 +1347,7 @@ namespace OmniVCamController
             private readonly ComboBox commandBox = new ComboBox();
             private readonly CheckBox comboEnabledBox = new CheckBox { AutoSize = true };
             private readonly CheckBox ignoreRetriggerBox = new CheckBox { AutoSize = true };
+            private readonly NumericUpDown priorityBox = new NumericUpDown { Minimum = 0, Maximum = 9999, Width = 75 };
             private readonly ComboBox selectionBox = new ComboBox();
             private readonly List<InteractiveMediaCombination> combinations = new List<InteractiveMediaCombination>();
             private bool refreshingCombinations;
@@ -1350,7 +1369,14 @@ namespace OmniVCamController
                 root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
                 Controls.Add(root);
                 AddDialogRow(root, T("InteractiveName"), nameBox, 0);
-                AddDialogRow(root, T("InteractiveHotkey"), hotkeyBox, 1);
+                var hotkeyBar = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true };
+                hotkeyBox.Width = 180;
+                hotkeyBar.Controls.Add(hotkeyBox);
+                hotkeyBar.Controls.Add(new Label { Text = T("InteractivePriority"), AutoSize = true, Padding = new Padding(12, 5, 0, 0) });
+                priorityBox.Value = route?.Priority ?? 0;
+                hotkeyBar.Controls.Add(priorityBox);
+                hotkeyBar.Controls.Add(new Label { Text = T("InteractivePriorityHint"), AutoSize = true, Padding = new Padding(6, 5, 0, 0) });
+                AddDialogRow(root, T("InteractiveHotkey"), hotkeyBar, 1);
                 commandBox.DropDownStyle = ComboBoxStyle.DropDownList;
                 commandBox.Items.AddRange(new object[] { "PLAY_NEXT", "PLAY" });
                 commandBox.SelectedIndex = 0;
@@ -1542,6 +1568,7 @@ namespace OmniVCamController
                 route.Immediate = string.Equals(commandBox.SelectedItem as string, "PLAY", StringComparison.Ordinal);
                 route.ComboEnabled = comboEnabledBox.Checked;
                 route.IgnoreRetriggerWhilePlaying = ignoreRetriggerBox.Checked;
+                route.Priority = (int)priorityBox.Value;
                 route.RandomOrder = selectionBox.SelectedIndex == 0;
                 route.RecentCombinationCount = (int)recentCountBox.Value;
                 route.Combinations = combinations.Select(CopyInteractiveCombination).ToList();
@@ -1656,6 +1683,7 @@ namespace OmniVCamController
             public Guid RuntimeId { get; } = Guid.NewGuid();
             public bool ComboEnabled { get; set; }
             public bool IgnoreRetriggerWhilePlaying { get; set; }
+            public int Priority { get; set; }
             public string Name { get; set; } = string.Empty;
             public bool Immediate { get; set; }
             public InteractiveHotkey Hotkey { get; set; }
@@ -1702,6 +1730,7 @@ namespace OmniVCamController
 
         private sealed class InteractivePlaybackEntry
         {
+            public InteractiveTriggerRequest QueueRequest { get; set; }
             public Guid RouteId { get; set; }
             public bool IsComboMiddle { get; set; }
             public InteractiveObsPlayback ObsPlayback { get; set; }
@@ -1732,6 +1761,10 @@ namespace OmniVCamController
 
         private sealed class InteractiveTriggerRequest
         {
+            public int Priority { get; set; }
+            public long QueueSequence { get; set; }
+            public long ManualQueueOrder { get; set; }
+            public bool IsProjectInvocation { get; set; }
             public bool IsDefaultPlaybackSwitch { get; set; }
             public InteractiveFileGroupRun ComboRun { get; set; }
             public InteractiveRouteItem ComboRoute { get; set; }

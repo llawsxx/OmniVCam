@@ -982,4 +982,31 @@
   <data name="InteractiveDefaultAutoSwitchHint" xml:space="preserve">
     <value>最短与最长相同为固定时长，否则每次开始播放时随机抽取范围内的秒数。只计算默认项实际播放的时间，暂停或状态未确认时暂停计时，互动后返回重新计时。到时按顺序／随机规则切换，并沿用当前默认项的独立打断模式，可能需要等待受保护文件播完。默认项按钮显示倒计时。</value>
   </data>
+  <data name="InteractivePriority" xml:space="preserve">
+    <value>优先级</value>
+  </data>
+  <data name="InteractivePriorityHint" xml:space="preserve">
+    <value>0–9999，排队时数值越大越靠前，同优先级按触发顺序。</value>
+  </data>
+  <data name="InteractiveQueueRemove" xml:space="preserve">
+    <value>删除选中项目</value>
+  </data>
+  <data name="InteractiveQueuePromote" xml:space="preserve">
+    <value>插队到最前</value>
+  </data>
+  <data name="InteractiveQueueState" xml:space="preserve">
+    <value>状态</value>
+  </data>
+  <data name="InteractiveQueueHint" xml:space="preserve">
+    <value>可多选待播放项目进行删除或插队。按一次触发整体操作，保留项目内媒体顺序，正在播放的项目不受影响。</value>
+  </data>
+  <data name="InteractiveQueueRemoved" xml:space="preserve">
+    <value>已从队列删除：</value>
+  </data>
+  <data name="InteractiveQueuePromoted" xml:space="preserve">
+    <value>已插队到最前：</value>
+  </data>
+  <data name="InteractiveQueueEditFailed" xml:space="preserve">
+    <value>队列修改失败，请检查连接；若命令不受支持，请更新摄像头 DLL。</value>
+  </data>
 </root>

@@ -216,6 +216,61 @@ static void write_short_media(const char* path, int fps, int count, int marker, 
     avformat_free_context(format);
 }
 
+static void check_live_queue_deletion(void)
+{
+    AVChannelLayout mono = AV_CHANNEL_LAYOUT_MONO;
+    inout_context* ctx = inout_context_alloc(16, 16, AV_PIX_FMT_BGR24, (AVRational){30, 1},
+        48000, AV_SAMPLE_FMT_S16, &mono, 480, 1000000, 1024 * 1024, 100, 128, 128, 1, 5, 1000000);
+    check(ctx != NULL, "Allocate paced queue-deletion context");
+    output_probe probe = {0};
+    probe.current_visible = CreateEvent(NULL, TRUE, FALSE, NULL);
+    probe.target_visible = CreateEvent(NULL, TRUE, FALSE, NULL);
+    ctx->video_callback = probe_video;
+    ctx->callback_private = &probe;
+    ctx->input_frame_id = 200;
+    enqueue_video_batch(ctx, 100, 10, 12);
+    enqueue_video_batch(ctx, 200, 100, 60);
+    check(start_output(ctx) >= 0, "Start paced output before deleting lookahead");
+    check(WaitForSingleObject(probe.current_visible, 2000) == WAIT_OBJECT_0, "Current batch is visible before deleting lookahead");
+    check(clear_prefetched_input(ctx, 100), "Delete the lookahead during real output");
+    ULONGLONG deadline = GetTickCount64() + 2000;
+    while (InterlockedCompareExchange(&probe.last_protected_marker, 0, 0) != 21 && GetTickCount64() < deadline) Sleep(5);
+    check(InterlockedCompareExchange(&probe.last_protected_marker, 0, 0) == 21 &&
+        InterlockedCompareExchange(&probe.obsolete_frames, 0, 0) == 0,
+        "Deleting lookahead outputs every protected tail frame and never displays the deleted batch");
+    stop_output(ctx);
+    inout_context_free(&ctx);
+    CloseHandle(probe.current_visible); CloseHandle(probe.target_visible);
+}
+
+static void check_clear_prefetched_input(void)
+{
+    AVChannelLayout mono = AV_CHANNEL_LAYOUT_MONO;
+    inout_context* ctx = inout_context_alloc(16, 16, AV_PIX_FMT_BGR24, (AVRational){30, 1},
+        48000, AV_SAMPLE_FMT_S16, &mono, 480, 1000000, 1024 * 1024, 100, 128, 128, 1, 5, 1000000);
+    check(ctx != NULL, "Allocate queue-deletion context");
+    ctx->input_frame_id = 200;
+    ctx->output_boundary_frame_id = 100;
+    for (int stream = 0; stream < 2; stream++) {
+        enqueue_test_frame(ctx->frame_queues[stream], 100);
+        enqueue_test_frame(ctx->frame_queues[stream], 200);
+    }
+    check(clear_prefetched_input(ctx, 100), "Delete an already decoded destination");
+    check(ctx->input_frame_id == 100 && ctx->eof && !ctx->loop_enabled,
+        "Deleted input cannot keep producing frames or restart its loop");
+    for (int stream = 0; stream < 2; stream++) {
+        check(ctx->frame_queues[stream]->count == 1, "Queue deletion preserves only the visible batch tail");
+        expect_frame(ctx->frame_queues[stream], 100);
+    }
+    ctx->input_frame_id = 300;
+    ctx->output_boundary_frame_id = 300;
+    enqueue_test_frame(ctx->frame_queues[0], 300);
+    check(!clear_prefetched_input(ctx, 100) && ctx->frame_queues[0]->count == 1,
+        "An input already visible at deletion time is preserved");
+    check(!clear_prefetched_input(ctx, 0), "Queue deletion rejects a missing output anchor");
+    inout_context_free(&ctx);
+}
+
 static int run_short_mode(int argc, char** argv)
 {
     if (strcmp(argv[1], "--generate-short") == 0) {
@@ -384,6 +439,24 @@ int main(int argc, char** argv)
     char invalid[] = "PLAY_NEXT same.mp4\tafter_frame_id=abc";
     tcp_control_parse_line(server, invalid, &command, reply, sizeof(reply));
     check(command.type == TCP_CONTROL_NONE && strncmp(reply, "ERR", 3) == 0, "Reject invalid batch anchors");
+    char retained_summary[TCP_CONTROL_INPUT_SUMMARY_SIZE];
+    tcp_control_register_input(server, 800, "original.mp4\toverlap=0");
+    tcp_control_sha256("original.mp4\toverlap=0", retained_summary);
+    tcp_control_refresh_status_input(server, NULL, 800);
+    check(strcmp(server->status_input, retained_summary) == 0, "Deleting lookahead retains the original batch summary without double hashing");
+    tcp_control_refresh_status_input(server, NULL, 0);
+    check(!server->status_input[0], "Stopped playback clears input status rather than restoring old history");
+    char clear_next[] = "PLAY_NEXT_CLEAR 100";
+    tcp_control_parse_line(server, clear_next, &command, reply, sizeof(reply));
+    check(command.type == TCP_CONTROL_PLAY_NEXT && command.number == 100 && !command.text,
+        "Explicit queue deletion parses as an anchored empty next slot");
+    const char* bad_clears[] = { "PLAY_NEXT_CLEAR", "PLAY_NEXT_CLEAR 0", "PLAY_NEXT_CLEAR -1", "PLAY_NEXT_CLEAR abc", "PLAY_NEXT_CLEAR 100junk" };
+    for (int i = 0; i < ARRAY_ELEMS(bad_clears); i++) {
+        char bad[TCP_CONTROL_BUFFER_SIZE]; strcpy_s(bad, sizeof(bad), bad_clears[i]);
+        tcp_control_parse_line(server, bad, &command, reply, sizeof(reply));
+        check(command.type == TCP_CONTROL_NONE && strncmp(reply, "ERR", 3) == 0,
+            "Explicit queue deletion rejects absent and malformed anchors");
+    }
     char append[] = "PLAY_NEXT_APPEND same.mp4";
     tcp_control_parse_line(server, append, &command, reply, sizeof(reply));
     check(command.type == TCP_CONTROL_NONE && strstr(reply, "unknown command"), "Append protocol has been removed");
@@ -395,6 +468,8 @@ int main(int argc, char** argv)
     av_audio_fifo_free(ctx->output_audio_fifo);
     DeleteCriticalSection(&ctx->input_change_mutex);
     av_free(ctx);
+    check_live_queue_deletion();
+    check_clear_prefetched_input();
     check_live_output_boundary();
     puts("PASS: paced output keeps the protected final frame and skips the obsolete standby; output batch synchronization, protected tails, superseded read-ahead/held frames/audio, command races, repeated-file IDs and anchored PLAY_NEXT; append removed.");
     return 0;

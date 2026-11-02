@@ -692,4 +692,31 @@
   <data name="InteractiveDefaultAutoSwitchHint" xml:space="preserve">
     <value>Equal limits use a fixed duration; otherwise a new whole-second duration is drawn on each entry. Count only actual default playback, pause while paused or unverified, and restart after an interactive project. At the deadline use sequential/random default switching and the outgoing default's interruption policy; protected playback may delay the switch. The default button shows the countdown.</value>
   </data>
+  <data name="InteractivePriority" xml:space="preserve">
+    <value>Priority</value>
+  </data>
+  <data name="InteractivePriorityHint" xml:space="preserve">
+    <value>0–9999; higher values play first when queued. Equal priorities keep trigger order.</value>
+  </data>
+  <data name="InteractiveQueueRemove" xml:space="preserve">
+    <value>Remove selected</value>
+  </data>
+  <data name="InteractiveQueuePromote" xml:space="preserve">
+    <value>Move to front</value>
+  </data>
+  <data name="InteractiveQueueState" xml:space="preserve">
+    <value>State</value>
+  </data>
+  <data name="InteractiveQueueHint" xml:space="preserve">
+    <value>Select waiting projects to remove or move to the front. Media within a project stays in order; playback already started is preserved.</value>
+  </data>
+  <data name="InteractiveQueueRemoved" xml:space="preserve">
+    <value>Removed from queue: </value>
+  </data>
+  <data name="InteractiveQueuePromoted" xml:space="preserve">
+    <value>Moved to queue front: </value>
+  </data>
+  <data name="InteractiveQueueEditFailed" xml:space="preserve">
+    <value>Queue update failed. Check the connection and update the camera DLL if the command is unsupported.</value>
+  </data>
 </root>

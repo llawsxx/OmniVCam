@@ -2387,6 +2387,7 @@ internal static partial class InteractivePlaybackChecks
             CheckInteractiveDefaultPlaybacks(assembly);
             CheckPersistence();
             CheckInteractiveObsScenes(assembly);
+            CheckInteractiveQueueManagement(assembly);
             Console.WriteLine("All interactive combination checks passed.");
             return 0;
         }

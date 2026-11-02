@@ -80,6 +80,7 @@ namespace OmniVCamController
             public bool IsGroupDefault { get; set; }
             public Guid DefaultPlaybackId { get; set; }
             public InteractiveObsPlayback ObsPlayback { get; set; }
+            public InteractiveTriggerRequest QueueRequest { get; set; }
             public InteractiveFileGroupRun PhaseRun { get; set; }
         }
 

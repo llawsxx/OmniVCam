@@ -982,4 +982,31 @@
   <data name="InteractiveDefaultAutoSwitchHint" xml:space="preserve">
     <value>最短與最長相同為固定時長，否則每次開始播放時隨機抽取範圍內的秒數。只計算預設項目實際播放的時間，暫停或狀態未確認時暫停計時，互動後返回重新計時。到時依順序／隨機規則切換，並沿用目前預設項目的獨立中斷模式，可能需要等待受保護檔案播完。預設項目按鈕顯示倒數。</value>
   </data>
+  <data name="InteractivePriority" xml:space="preserve">
+    <value>優先級</value>
+  </data>
+  <data name="InteractivePriorityHint" xml:space="preserve">
+    <value>0–9999，排隊時數值越大越靠前，同優先級按觸發順序。</value>
+  </data>
+  <data name="InteractiveQueueRemove" xml:space="preserve">
+    <value>刪除選取項目</value>
+  </data>
+  <data name="InteractiveQueuePromote" xml:space="preserve">
+    <value>插隊到最前</value>
+  </data>
+  <data name="InteractiveQueueState" xml:space="preserve">
+    <value>狀態</value>
+  </data>
+  <data name="InteractiveQueueHint" xml:space="preserve">
+    <value>可多選待播放項目進行刪除或插隊。按一次觸發整體操作，保留項目內媒體順序，正在播放的項目不受影響。</value>
+  </data>
+  <data name="InteractiveQueueRemoved" xml:space="preserve">
+    <value>已從佇列刪除：</value>
+  </data>
+  <data name="InteractiveQueuePromoted" xml:space="preserve">
+    <value>已插隊到最前：</value>
+  </data>
+  <data name="InteractiveQueueEditFailed" xml:space="preserve">
+    <value>佇列修改失敗，請檢查連線；若命令不受支援，請更新攝影機 DLL。</value>
+  </data>
 </root>

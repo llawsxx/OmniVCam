@@ -4184,6 +4184,20 @@ static void tcp_control_find_input_locked(tcp_control_server* server, int64_t fr
 	}
 }
 
+/* current_input contains the original command text; history contains its hash.
+ * After deleting read-ahead there is no decoder input, so retain the anchor's
+ * existing summary directly rather than hashing a summary a second time. */
+static void tcp_control_refresh_status_input(tcp_control_server* server, const char* current_input, int64_t drained_frame_id)
+{
+    if (current_input) tcp_control_sha256(current_input, server->status_input);
+    else if (drained_frame_id > 0) {
+        EnterCriticalSection(&server->event_mutex);
+        tcp_control_find_input_locked(server, drained_frame_id, server->status_input, sizeof(server->status_input));
+        LeaveCriticalSection(&server->event_mutex);
+    }
+    else server->status_input[0] = '\0';
+}
+
 /* Publish the batch selected by the output thread, never infer it from read-ahead. */
 static void tcp_control_notify_input_started(void* priv, int64_t frame_id)
 {
@@ -4456,6 +4470,25 @@ static char* tcp_control_take_next_input_if_ready(tcp_control_server* server,
 	return input;
 }
 
+/* An explicit queue deletion preserves the batch already visible. A destination
+ * which won the output race is current playback and must no longer be deleted. */
+static int clear_prefetched_input(inout_context* ctx, int64_t anchor)
+{
+    int replaced = 0;
+    EnterCriticalSection(&ctx->input_change_mutex);
+    if (anchor > 0 && ctx->output_boundary_frame_id <= anchor)
+        replaced = replace_prefetched_input(ctx, anchor);
+    LeaveCriticalSection(&ctx->input_change_mutex);
+    if (!replaced) return 0;
+    stop_read(ctx, 1);
+    /* Producers could enqueue between the first discard and their exit. */
+    replace_prefetched_input(ctx, anchor);
+    inout_context_reset_input(ctx, 1);
+    ctx->input_frame_id = anchor;
+    ctx->eof = 1;
+    return 1;
+}
+
 static char* tcp_trim_left(char* s)
 {
 	while (s && (*s == ' ' || *s == '\t')) s++;
@@ -4491,6 +4524,17 @@ static void tcp_control_parse_line(tcp_control_server* server, char* line, tcp_c
 		strcpy_s(reply, reply_size, "OK PONG\n");
 		return;
 	}
+    if (starts_with_command(line, "PLAY_NEXT_CLEAR")) {
+        char* number_end;
+        arg = tcp_trim_left(line + 15);
+        cmd->number = _strtoi64(arg, &number_end, 10);
+        if (cmd->number <= 0 || number_end == arg || *number_end != '\0') {
+            strcpy_s(reply, reply_size, "ERR PLAY_NEXT_CLEAR requires a positive frame ID\n");
+            return;
+        }
+        cmd->type = TCP_CONTROL_PLAY_NEXT;
+        return;
+    }
     if (starts_with_command(line, "PLAY_NEXT")) {
         char* tab;
         arg = tcp_trim_left(line + 9);
@@ -4756,7 +4800,7 @@ static DWORD tcp_control_thread(LPVOID p)
 					line_buffer[line_len] = '\0';
 					tcp_control_parse_line(server, line_buffer, &cmd, reply, TCP_CONTROL_BUFFER_SIZE);
 					if (cmd.type != TCP_CONTROL_NONE) {
-						if (cmd.type == TCP_CONTROL_PLAY || cmd.type == TCP_CONTROL_PLAY_NEXT)
+						if (cmd.type == TCP_CONTROL_PLAY || (cmd.type == TCP_CONTROL_PLAY_NEXT && (cmd.text || cmd.number == 0)))
 							InterlockedExchange(&g_input_loop_cancel_requested, 1);
 						EnterCriticalSection(&server->mutex);
 						server->controller_connected = 1;
@@ -5060,8 +5104,7 @@ DWORD main_thread(LPVOID p) {
 			control_server.scale_mode = ctx->output_scale_mode;
 			control_server.display_aspect = ctx->output_display_aspect;
             control_server.status_input_frame_id = ctx->input_frame_id;
-			if (current_input) tcp_control_sha256(current_input, control_server.status_input);
-			else control_server.status_input[0] = '\0';
+            tcp_control_refresh_status_input(&control_server, current_input, ctx->eof ? ctx->input_frame_id : 0);
 			if (control_server.status_state[0] == '\0') strcpy_s(control_server.status_state, sizeof(control_server.status_state), "stopped");
 			else if (strcmp(control_server.status_state, "playing") == 0 && input_draining && inout_ctx_frame_queues_empty(ctx)) strcpy_s(control_server.status_state, sizeof(control_server.status_state), "ended");
 			LeaveCriticalSection(&control_server.mutex);
@@ -5136,6 +5179,13 @@ DWORD main_thread(LPVOID p) {
 			case TCP_CONTROL_PLAY_NEXT:
 				av_freep(&next_input);
 				next_input = command.text ? av_strdup(command.text) : NULL;
+                if (!next_input && command.number > 0 && clear_prefetched_input(ctx, command.number)) {
+                    av_freep(&current_input);
+                    EnterCriticalSection(&control_server.mutex);
+                    tcp_control_refresh_status_input(&control_server, NULL, command.number);
+                    strcpy_s(control_server.status_state, sizeof(control_server.status_state), "playing");
+                    LeaveCriticalSection(&control_server.mutex);
+                }
 				if (next_input && !next_queue_expanded) {
 					int video_reserve = (int)av_rescale_rnd(SEAMLESS_DRAIN_RESERVE_MS, ctx->output_fps.num,
 						1000LL * FFMAX(ctx->output_fps.den, 1), AV_ROUND_UP);

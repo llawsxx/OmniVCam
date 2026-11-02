@@ -18,6 +18,7 @@ namespace OmniVCamController
         {
             public Guid PlaybackUnitId { get; } = Guid.NewGuid();
             public Guid RouteId { get; set; }
+            public InteractiveTriggerRequest QueueRequest { get; set; }
             public InteractiveMediaItem Media { get; set; }
             public InteractiveFileGroupLoop Loop { get; set; }
             public InteractivePlaybackEntry Outro { get; set; }
@@ -61,7 +62,7 @@ namespace OmniVCamController
             string options = NormalizeInteractiveLoopOption(NormalizeQueueOptions(path, run.Media.Options, false), false);
             return new InteractivePlaybackEntry
             {
-                PhaseRun = run, Phase = phase, GroupLoop = run.Loop, RouteId = run.RouteId,
+                QueueRequest = run.QueueRequest, PhaseRun = run, Phase = phase, GroupLoop = run.Loop, RouteId = run.RouteId,
                 DefaultPlaybackId = run.Loop?.DefaultPlaybackId ?? Guid.Empty,
                 DefaultSwitchInterruptionMode = run.Media.DefaultSwitchInterruptionMode,
                 IsGroupDefault = run.Loop?.IsGroupDefault == true, ObsPlayback = run.Loop?.ObsPlayback,
