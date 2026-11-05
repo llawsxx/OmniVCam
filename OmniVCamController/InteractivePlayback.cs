@@ -157,12 +157,14 @@ namespace OmniVCamController
                 {
                     // Decoding the prefetched input may finish before the current input leaves the output queue.
                     if (interactiveCurrent != null && InputSummariesEqual(inputEvent.Input, interactiveCurrent.InputSummary) &&
+                        (inputEvent.FrameId == 0 || inputEvent.FrameId > interactiveCurrent.MinimumBackendFrameId) &&
                         (interactiveCurrent.BackendFrameId == 0 || inputEvent.FrameId == 0 || interactiveCurrent.BackendFrameId == inputEvent.FrameId))
                     {
                         interactiveCurrent.BackendFrameId = inputEvent.FrameId;
                         await HandleInteractiveEofAsync(inputEvent.Input);
                     }
                     else if (interactivePending != null && InputSummariesEqual(inputEvent.Input, interactivePending.InputSummary) &&
+                        (inputEvent.FrameId == 0 || inputEvent.FrameId > interactivePending.MinimumBackendFrameId) &&
                         interactivePending.BackendFrameId == 0)
                     {
                         interactivePending.BackendFrameId = inputEvent.FrameId;
@@ -171,8 +173,11 @@ namespace OmniVCamController
                 }
                 string source = interactivePending != null ? interactivePendingSource : interactiveCurrent?.InputSummary;
                 if (!string.IsNullOrEmpty(source) && !InputSummariesEqual(inputEvent.Input, source)) continue;
-                if (interactiveCurrent != null && interactiveCurrent.BackendFrameId > 0 && inputEvent.FrameId > 0 &&
-                    interactiveCurrent.BackendFrameId != inputEvent.FrameId) continue;
+                // A new PLAY already owns the lifecycle while old output events may still arrive.
+                // Until its frame ID is known, the lower bound still excludes the previous invocation.
+                if (interactiveCurrent != null && inputEvent.FrameId > 0 &&
+                    (inputEvent.FrameId <= interactiveCurrent.MinimumBackendFrameId ||
+                        interactiveCurrent.BackendFrameId > 0 && interactiveCurrent.BackendFrameId != inputEvent.FrameId)) continue;
                 // The summary identifies a file; frame_id identifies this particular invocation of that file.
                 if (inputEvent.FrameId > 0) interactiveLastEndedFrameId = inputEvent.FrameId;
                 await HandleInteractiveEndedAsync(inputEvent.Input);
