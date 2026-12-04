@@ -68,6 +68,7 @@ internal static partial class InteractivePlaybackChecks
                 Check(routes.Controls.Count == 3 && !routes.Controls[0].IsDisposed, "Switching back from an empty group creates usable trigger buttons");
                 groups.RemoveAt(2); Invoke(window, "ReloadProjectGroup");
                 Check(groupButtons.Controls.Count == 2 && originalGroups[2].IsDisposed && groupButtons.Controls[0] == originalGroups[0], "Removing a group disposes only the excess button");
+                CheckProjectTriggerCounts(window, groups[0], groups[1]);
             }
         }
         finally
@@ -76,5 +77,50 @@ internal static partial class InteractivePlaybackChecks
             foreach (var item in saved) SetField(item.Key, item.Value);
         }
         Console.WriteLine("PASS: repeated real group-button switches preserve native controls and library rows, update trigger bindings and active styling, and handle smaller/empty/deleted groups.");
+    }
+    private static void CheckProjectTriggerCounts(Form window, object firstGroup, object secondGroup)
+    {
+        var first = ((IList)Get(firstGroup, "Routes"))[0];
+        var second = ((IList)Get(secondGroup, "Routes"))[0];
+        Check((long)Invoke(window, "GetTriggerCount", first) == 6 && (long)Invoke(window, "GetTriggerCount", second) == 6,
+            "Trigger counts stay with each project across repeated group switches and reused buttons");
+        var view = (ListView)Field(window, "routeView");
+        var buttons = (FlowLayoutPanel)Field(window, "routeButtons");
+        var rows = view.Items.Cast<ListViewItem>().ToArray();
+        var controls = buttons.Controls.Cast<Control>().ToArray();
+        var handles = controls.Select(control => control.Handle).ToArray();
+        string xml = Save(first).ToString();
+        var entry = ((IEnumerable)Invoke(owner, "BuildInteractiveEntries", first)).Cast<object>().First();
+        QueueState(entry, null); SetField("interactiveActive", true);
+        Set(first, "IgnoreRetriggerWhilePlaying", true);
+        int queued = ((ICollection)Field(owner, "interactiveTriggerRequests")).Count;
+        Invoke(owner, "RequestInteractiveRoute", first, "Counter repeat");
+        Check((long)Invoke(window, "GetTriggerCount", first) == 7 &&
+            ((ICollection)Field(owner, "interactiveTriggerRequests")).Count == queued,
+            "Ignored repeat triggers count once without adding playback work");
+        Check(view.Items.Cast<ListViewItem>().SequenceEqual(rows) &&
+            controls.Select((control, i) => buttons.Controls[i] == control && control.Handle == handles[i]).All(value => value),
+            "Counting updates existing list rows and button handles without rebuilding them");
+        Check(rows[0].SubItems[8].Text == "7" && controls[0].Text.Contains("7"),
+            "The project list and trigger button show the current count immediately");
+        Set(first, "IgnoreRetriggerWhilePlaying", false);
+        Check(Save(first).ToString() == xml && (long)Invoke(window, "GetTriggerCount", Load(Save(first))) == 0,
+            "Counts are absent from saved XML and copied projects start at zero");
+        Set(first, "Name", "Renamed project"); Invoke(window, "ReloadAll");
+        Check((long)Invoke(window, "GetTriggerCount", first) == 7 && view.Items[0].SubItems[8].Text == "7",
+            "Renaming and refreshing preserve the project count");
+        Invoke(owner, "ClearInteractiveRuntime", true);
+        Check((long)Invoke(window, "GetTriggerCount", first) == 7, "Stopping playback does not reset statistics");
+        Invoke(owner, "SetInteractiveWindowOpen", false);
+        Invoke(owner, "RequestInteractiveRoute", first, "Closed window");
+        Check((long)Invoke(window, "GetTriggerCount", first) == 7, "Closed windows do not count triggers");
+        Invoke(owner, "SetInteractiveWindowOpen", true);
+        Check((long)Invoke(window, "GetTriggerCount", first) == 0 && (long)Invoke(window, "GetTriggerCount", second) == 0 &&
+            view.Items[0].SubItems[8].Text == "0", "Reopening clears every group's in-memory counts and refreshes the visible count");
+        SetField("interactiveActive", true); // The fixture has no main-window playback timer.
+        Invoke(owner, "RequestInteractiveRoute", first, "New session");
+        Invoke(owner, "SetInteractiveWindowOpen", true);
+        Check((long)Invoke(window, "GetTriggerCount", first) == 1, "An already-open window retains the new session count");
+        Console.WriteLine("PASS: per-project trigger statistics, live list/button updates without rebuilds, independent groups/copies, ignored repeats, no persistence, stop/refresh retention and reopen reset.");
     }
 }

@@ -70,6 +70,7 @@ namespace OmniVCamController
             interactiveWindowVersion++;
             if (open)
             {
+                interactiveForm?.ResetTriggerCounts();
                 QueueInteractiveObsGroupScenes(string.Empty, CurrentInteractiveProjectGroup.ObsEnterScene);
                 RequestInteractiveGroupDefaultIfIdle();
                 return;
@@ -269,6 +270,7 @@ namespace OmniVCamController
         private void RequestInteractiveRoute(InteractiveRouteItem route, string source)
         {
             if (!interactiveWindowOpen || closingMainForm || route == null) return;
+            interactiveForm?.RecordTrigger(route);
             ObserveBackendConnectionLoss();
             if (route.IgnoreRetriggerWhilePlaying && HasInteractiveProjectInvocation(route))
             {
@@ -665,6 +667,10 @@ namespace OmniVCamController
         private sealed partial class InteractivePlaybackForm : Form
         {
             private const int HotkeyBaseId = 0x5100;
+            private const int TriggerCountColumn = 8;
+            // Window-session state only: never part of a route or saved connection.
+            private readonly Dictionary<Guid, long> triggerCounts = new Dictionary<Guid, long>();
+            private readonly ToolTip triggerCountTip = new ToolTip();
             private readonly MainForm owner;
             private readonly ListView mediaView = new ListView();
             private readonly ListView routeView = new ListView();
@@ -681,7 +687,7 @@ namespace OmniVCamController
             {
                 this.owner = owner;
                 activeGroupFont = new Font(Font, FontStyle.Bold);
-                Disposed += (_, __) => activeGroupFont.Dispose();
+                Disposed += (_, __) => { activeGroupFont.Dispose(); triggerCountTip.Dispose(); };
                 EnableDoubleBuffering(this);
                 Text = T("InteractivePlayback");
                 Size = new Size(1180, 780);
@@ -753,6 +759,8 @@ namespace OmniVCamController
                 routeView.Columns.Add(T("InteractiveObsStartSceneColumn"), 180);
                 routeView.Columns.Add(T("InteractiveObsEndSceneColumn"), 180);
                 routeView.Columns.Add(T("InteractivePriority"), 80);
+                routeView.Columns.Add(T("InteractiveTriggerCount"), 95);
+                triggerCountTip.SetToolTip(routeView, T("InteractiveTriggerCountHint"));
                 routeView.DoubleClick += (_, __) => TriggerSelected(T("InteractiveDoubleClickedProject"));
             }
 
@@ -884,6 +892,7 @@ namespace OmniVCamController
                         row.SubItems.Add(owner.DescribeInteractiveObsScene(route, true));
                         row.SubItems.Add(owner.DescribeInteractiveObsScene(route, false));
                         row.SubItems.Add(route.Priority.ToString());
+                        row.SubItems.Add(GetTriggerCount(route).ToString());
                         row.Tag = route;
                         routeView.Items.Add(row);
 
@@ -894,17 +903,60 @@ namespace OmniVCamController
                             button = MakeButton(string.Empty, (sender, _) =>
                                 owner.RequestInteractiveRoute((InteractiveRouteItem)((Button)sender).Tag, T("InteractiveClickedProject")));
                             button.Padding = new Padding(10, 5, 10, 5);
+                            triggerCountTip.SetToolTip(button, T("InteractiveTriggerCountHint"));
                             routeButtons.Controls.Add(button);
                         }
                         button.Tag = route;
-                        string hotkey = FormatHotkey(route.Hotkey);
-                        button.Text = route.Name + (hotkey.Length == 0 ? string.Empty : "  [" + hotkey + "]");
+                        button.Text = FormatTriggerButton(route);
                     }
                 }
                 finally
                 {
                     routeButtons.ResumeLayout(true);
                     routeView.EndUpdate();
+                }
+            }
+
+            private long GetTriggerCount(InteractiveRouteItem route)
+            {
+                return triggerCounts.TryGetValue(route.RuntimeId, out long count) ? count : 0;
+            }
+
+            private string FormatTriggerButton(InteractiveRouteItem route)
+            {
+                string hotkey = FormatHotkey(route.Hotkey);
+                return route.Name + (hotkey.Length == 0 ? string.Empty : "  [" + hotkey + "]") +
+                    Environment.NewLine + string.Format(T("InteractiveTriggerCountFormat"), GetTriggerCount(route));
+            }
+
+            public void RecordTrigger(InteractiveRouteItem route)
+            {
+                if (IsDisposed) return;
+                long count = GetTriggerCount(route);
+                triggerCounts[route.RuntimeId] = count < long.MaxValue ? count + 1 : count;
+                RefreshTriggerCounts(route.RuntimeId);
+            }
+
+            public void ResetTriggerCounts()
+            {
+                triggerCounts.Clear();
+                RefreshTriggerCounts();
+            }
+
+            private void RefreshTriggerCounts(Guid? routeId = null)
+            {
+                // Update existing controls; do not rebuild rows/buttons on every trigger.
+                foreach (ListViewItem row in routeView.Items)
+                {
+                    var route = row.Tag as InteractiveRouteItem;
+                    if (route != null && (!routeId.HasValue || route.RuntimeId == routeId.Value))
+                        row.SubItems[TriggerCountColumn].Text = GetTriggerCount(route).ToString();
+                }
+                foreach (Button button in routeButtons.Controls)
+                {
+                    var route = button.Tag as InteractiveRouteItem;
+                    if (route != null && (!routeId.HasValue || route.RuntimeId == routeId.Value))
+                        button.Text = FormatTriggerButton(route);
                 }
             }
 

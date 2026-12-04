@@ -2323,7 +2323,8 @@ internal static partial class InteractivePlaybackChecks
                     "InteractiveConfirmRemoveGroup", "InteractiveGroupTransitionTitle", "InteractiveGroupSwitch", "InteractiveGroupSwitched", "InteractiveTransitionFileMissing", "InteractiveTransitionHint",
                     "InteractiveTransitionFrom", "InteractiveTransitionTo", "InteractiveChooseTransition", "InteractiveClearTransition", "InteractiveNoTransitionMedia", "InteractiveTransitionMediaMissing",
                     "InteractiveGroupDefaultVideo", "InteractiveGroupDefaultTitle", "InteractiveGroupDefaultHint", "InteractiveDefaultVideoMissing", "InteractiveNoDefaultMedia",
-                    "InteractiveGroupSwitchSettings", "InteractiveGroupSwitchMode", "InteractiveGroupSwitchHint" })
+                    "InteractiveGroupSwitchSettings", "InteractiveGroupSwitchMode", "InteractiveGroupSwitchHint",
+                    "InteractiveTriggerCount", "InteractiveTriggerCountFormat", "InteractiveTriggerCountHint" })
                 {
                     string text = resources.GetString(key, CultureInfo.GetCultureInfo(language));
                     Check(!string.IsNullOrWhiteSpace(text), "A group resource exists: " + language + "/" + key);

@@ -719,4 +719,13 @@
   <data name="InteractiveQueueEditFailed" xml:space="preserve">
     <value>Queue update failed. Check the connection and update the camera DLL if the command is unsupported.</value>
   </data>
+  <data name="InteractiveTriggerCount" xml:space="preserve">
+    <value>Triggers</value>
+  </data>
+  <data name="InteractiveTriggerCountFormat" xml:space="preserve">
+    <value>Triggers: {0}</value>
+  </data>
+  <data name="InteractiveTriggerCountHint" xml:space="preserve">
+    <value>Counts project triggers from buttons, double-clicks and hotkeys, including combos and ignored repeat triggers. Switching groups or stopping playback keeps counts; closing and reopening this window resets all counts. Counts are not saved.</value>
+  </data>
 </root>

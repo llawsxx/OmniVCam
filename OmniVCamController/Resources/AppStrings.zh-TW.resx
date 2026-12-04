@@ -1009,4 +1009,13 @@
   <data name="InteractiveQueueEditFailed" xml:space="preserve">
     <value>佇列修改失敗，請檢查連線；若命令不受支援，請更新攝影機 DLL。</value>
   </data>
+  <data name="InteractiveTriggerCount" xml:space="preserve">
+    <value>觸發次數</value>
+  </data>
+  <data name="InteractiveTriggerCountFormat" xml:space="preserve">
+    <value>觸發：{0}</value>
+  </data>
+  <data name="InteractiveTriggerCountHint" xml:space="preserve">
+    <value>統計按鈕、雙擊和快捷鍵收到的項目觸發，連擊及被忽略的重複觸發也計入。切換分組或停止播放保留次數，關閉後重新開啟此視窗時全部歸零，次數不會儲存。</value>
+  </data>
 </root>

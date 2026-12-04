@@ -123,6 +123,8 @@ The main window includes a **log viewer** panel on the left side that displays F
 
 Select **Interactive Playback** in the controller's main window to open the separate interactive-playback window. Media-library and project settings belong to the active connection tab and are saved in `OmniVCamController.xml`; the queue and operation history show runtime activity.
 
+The project list and trigger buttons show each project's trigger count. Button clicks, double-clicks and hotkeys share the same count; combo hits and repeat triggers suppressed by the no-duplicate setting also count. Counts stay in memory for the current interactive window session: switching groups, refreshing, or stopping playback keeps them; closing and reopening the window resets every group to zero. They are not written to XML.
+
 ### Media and Projects
 
 1. Add media files to the media library, then edit their titles, input options, and **Loop playback** setting as needed. A looping item is sent to the virtual camera with the `loop=1` input option.
