@@ -121,9 +121,22 @@ internal static partial class InteractivePlaybackChecks
         finally { Invoke(owner, "ClearInteractiveRuntime", true); SetField("interactiveWindowOpen", oldWindow); }
     }
 
+    private static async Task WaitForRapidDefaultPrefetchAsync(object entry, string message)
+    {
+        // Seeing the command on TCP does not mean its acknowledgement has been
+        // applied, or even that the sending method has published its Task field.
+        var deadline = Task.Delay(3000);
+        while (Field(owner, "interactivePending") != entry)
+        {
+            Check(!deadline.IsCompleted, message);
+            await Task.Delay(1);
+        }
+    }
+
     private static async Task CheckRapidProjectsFromDefaultAsync(TcpListener listener, int port)
     {
         object oldWindow = Field(owner, "interactiveWindowOpen");
+        int statusFirst = 0, prefetchFirst = 0;
         try
         {
             foreach (bool protectedDefault in new[] { false, true })
@@ -170,38 +183,62 @@ internal static partial class InteractivePlaybackChecks
                     await writer.WriteLineAsync("OK first accepted");
                     if (protectedDefault)
                     {
-                        await CompleteSoon((Task)Field(owner, "interactiveNextQueueTask"), "First protected command acknowledged");
+                        await WaitForRapidDefaultPrefetchAsync(first, "First protected command acknowledged");
                         Invoke(owner, "HandleInteractiveBackendEvent", "INPUT_ENDED frame_id=100 input=" + Get(idle, "InputSummary"));
                         Invoke(owner, "HandleInteractiveBackendEvent", "INPUT_STARTED frame_id=151 input=" + Get(first, "InputSummary"));
                     }
-                    Check((await CompleteSoon(reader.ReadLineAsync(), "First project queues its default return")).StartsWith(
-                        "PLAY_NEXT " + Get(returning, "Path")), "The first trigger can prefetch a return to the default");
-                    await writer.WriteLineAsync("OK return accepted");
-                    Check(await CompleteSoon(reader.ReadLineAsync(), "Second project verifies first output") == "STATUS",
-                        "The second distinct trigger survives the first command acknowledgement");
-                    Invoke(owner, "HandleInteractiveBackendEvent", "INPUT_EOF frame_id=150 input=" + Get(idle, "InputSummary"));
-                    await CompleteSoon((Task)Field(owner, "interactiveBackendEventTask"), "Delayed default EOF processed");
-                    Check((long)Get(returning, "BackendFrameId") == 0L,
-                        "The old default's EOF cannot bind the newly prefetched default return");
-                    await writer.WriteLineAsync(BackendStatus(first, "playing", first) +
-                        " actual_frame_id=151 input_frame_id=151");
-                    var secondCommand = reader.ReadLineAsync();
-                    if (await Task.WhenAny(secondCommand, dispatch) == dispatch)
+                    // Confirming the protected handoff releases the trigger dispatcher before
+                    // the event processor queues the return. With no UI synchronization context,
+                    // either that return or the second trigger's STATUS can acquire TCP first.
+                    // Drive both commands by their meaning instead of imposing a thread order.
+                    bool returnAccepted = false, secondAccepted = false;
+                    int verifications = 0, retries = 0;
+                    var trace = new System.Collections.Generic.List<string>();
+                    while (!secondAccepted)
                     {
-                        await dispatch;
-                        Check(WaitingTriggerCount() == 1 && !(bool)Field(owner, "interactiveNeedsStatusCheck"),
-                            "An output revision racing the second STATUS retains its trigger for the next poll");
-                        dispatch = (Task)Invoke(owner, "ProcessInteractiveTriggerRequestsAsync");
-                        Check(await CompleteSoon(secondCommand, "Retained second trigger rechecks output") == "STATUS",
-                            "A retained trigger retries verification after the default handoff settles");
-                        await writer.WriteLineAsync(BackendStatus(first, "playing", first) +
-                            " actual_frame_id=151 input_frame_id=151");
-                        secondCommand = reader.ReadLineAsync();
+                        var reading = reader.ReadLineAsync();
+                        if (await Task.WhenAny(reading, dispatch) == dispatch && !reading.IsCompleted)
+                        {
+                            await dispatch;
+                            Check(WaitingTriggerCount() == 1 && !(bool)Field(owner, "interactiveNeedsStatusCheck"),
+                                "A racing output revision retains the second trigger without a false mismatch: " +
+                                string.Join(" -> ", trace));
+                            Check(++retries <= 3, "Verification settles after the handoff and return acknowledgement");
+                            dispatch = (Task)Invoke(owner, "ProcessInteractiveTriggerRequestsAsync");
+                        }
+                        string command = await CompleteSoon(reading, "Rapid-default command");
+                        trace.Add(command);
+                        if (trace.Count == 1) { if (command == "STATUS") statusFirst++; else prefetchFirst++; }
+                        string scenario = " (protectedDefault=" + protectedDefault + ", secondImmediate=" + secondImmediate +
+                            ", commands=" + string.Join(" -> ", trace) + ")";
+                        if (command == "STATUS")
+                        {
+                            verifications++;
+                            await writer.WriteLineAsync(BackendStatus(first, "playing", first) +
+                                " actual_frame_id=151 input_frame_id=151");
+                        }
+                        else if (command.StartsWith("PLAY_NEXT " + Get(returning, "Path")))
+                        {
+                            Check(!returnAccepted, "The first trigger prefetches its default return only once" + scenario);
+                            returnAccepted = true;
+                            await writer.WriteLineAsync("OK return accepted");
+                            await WaitForRapidDefaultPrefetchAsync(returning, "Default return acknowledgement applied");
+                            Invoke(owner, "HandleInteractiveBackendEvent", "INPUT_EOF frame_id=150 input=" + Get(idle, "InputSummary"));
+                            await CompleteSoon((Task)Field(owner, "interactiveBackendEventTask"), "Delayed default EOF processed");
+                            Check((long)Get(returning, "BackendFrameId") == 0L,
+                                "The old default's EOF cannot bind the newly prefetched default return" + scenario);
+                        }
+                        else
+                        {
+                            Check(command.StartsWith("PLAY_NEXT " + Get(second, "Path")),
+                                "Both PLAY and PLAY_NEXT retain the second trigger behind protected first output" + scenario);
+                            Check(returnAccepted && verifications > 0,
+                                "The second trigger replaces the prefetched default after verifying actual output" + scenario);
+                            await writer.WriteLineAsync("OK second accepted");
+                            secondAccepted = true;
+                        }
                     }
-                    Check((await CompleteSoon(secondCommand, "Second distinct project is queued")).StartsWith(
-                        "PLAY_NEXT " + Get(second, "Path")), "Both PLAY and PLAY_NEXT retain the second trigger behind protected first output");
-                    await writer.WriteLineAsync("OK second accepted");
-                    await CompleteSoon((Task)Field(owner, "interactiveNextQueueTask"), "Second command acknowledged");
+                    await WaitForRapidDefaultPrefetchAsync(second, "Second command acknowledged");
                     Invoke(owner, "HandleInteractiveBackendEvent", "INPUT_ENDED frame_id=151 input=" + Get(first, "InputSummary"));
                     Invoke(owner, "HandleInteractiveBackendEvent", "INPUT_STARTED frame_id=153 input=" + Get(second, "InputSummary"));
                     await CompleteSoon(dispatch, "Both distinct project triggers complete dispatch");
@@ -219,7 +256,7 @@ internal static partial class InteractivePlaybackChecks
             }
         }
         finally { SetField("interactiveWindowOpen", oldWindow); }
-        Console.WriteLine("PASS: two distinct rapid triggers from protected/unprotected default output, PLAY/PLAY_NEXT, delayed old-default EOF, return prefetch and actual-output confirmation.");
+        Console.WriteLine("PASS: two distinct rapid triggers from protected/unprotected default output, PLAY/PLAY_NEXT, delayed old-default EOF, return prefetch and actual-output confirmation (prefetch first=" + prefetchFirst + ", STATUS first=" + statusFirst + ").");
     }
 
     private static void CheckLateEventsAfterImmediateReplay()
