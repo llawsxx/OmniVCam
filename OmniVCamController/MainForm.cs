@@ -429,6 +429,7 @@ namespace OmniVCamController
             activeState.InteractiveGroupSwitchRandom = interactiveGroupSwitchRandom;
             activeState.InteractiveGroupSwitchHotkey = interactiveGroupSwitchHotkey;
             activeState.InteractivePauseHotkey = interactivePauseHotkey;
+            activeState.InteractivePauseSeconds = interactivePauseSeconds;
             activeState.CurrentIndex = currentIndex;
             activeState.CurrentScheduledIndex = currentScheduledIndex;
             activeState.CurrentScheduledItem = CloneScheduledItem(currentScheduledItem);
@@ -5374,6 +5375,7 @@ namespace OmniVCamController
             public bool InteractiveGroupSwitchRandom { get; set; }
             public InteractiveHotkey InteractiveGroupSwitchHotkey { get; set; }
             public InteractiveHotkey InteractivePauseHotkey { get; set; }
+            public int InteractivePauseSeconds { get; set; } = DefaultInteractivePauseSeconds;
             public List<InteractiveGroupTransition> InteractiveGroupTransitions { get; set; } = new List<InteractiveGroupTransition>();
             public int CurrentIndex { get; set; } = -1;
             public int CurrentScheduledIndex { get; set; } = -1;

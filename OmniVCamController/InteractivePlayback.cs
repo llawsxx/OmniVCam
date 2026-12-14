@@ -202,6 +202,7 @@ namespace OmniVCamController
             int version = interactiveRuntimeVersion;
             await WaitForInteractiveNextQueueAsync();
             if (!interactiveActive || version != interactiveRuntimeVersion) return;
+            if (IsPausedInteractiveProject(interactivePending?.QueueRequest)) return;
             if (interactivePending != null &&
                 (string.IsNullOrEmpty(interactivePendingSource) || InputSummariesEqual(inputSummary, interactivePendingSource)))
             {
@@ -298,9 +299,8 @@ namespace OmniVCamController
             triggerRequest.Source = source;
             string mode = paused ? T("InteractiveHeld") : comboRequest != null ? T("InteractiveCombo") : route.Immediate ? "PLAY" : "PLAY_NEXT";
             AppendInteractiveLog(source + " - " + route.Name + " [" + mode + "] " + string.Join(" → ", entries.Select(FormatInteractiveEntry)));
-            if (paused)
+            if (HoldInteractiveProject(triggerRequest))
             {
-                interactivePausedProjects.Add(triggerRequest);
                 interactiveForm?.RefreshRuntime();
                 return;
             }
@@ -360,11 +360,13 @@ namespace OmniVCamController
                     try
                     {
                         if (IsStaleInteractiveGroupRequest(request)) continue;
+                        if (HoldInteractiveProject(request)) continue;
                         bool verified = await VerifyInteractivePlaybackAsync();
                         await WaitForInteractiveQueueEditsAsync();
                         if (!interactiveWindowOpen || closingMainForm || windowVersion != interactiveWindowVersion ||
                             cancellationVersion != interactiveTriggerCancellationVersion) return;
                         if (IsStaleInteractiveGroupRequest(request)) continue;
+                        if (HoldInteractiveProject(request)) continue;
                         if (!verified)
                         {
                             RetainInteractiveTriggerAfterRuntimeChange(request, cancellationVersion);
@@ -379,6 +381,7 @@ namespace OmniVCamController
                     finally
                     {
                         if (interactiveProcessingTrigger == request) interactiveProcessingTrigger = null;
+                        if (interactivePauseUntil != 0) interactiveForm?.RefreshRuntime();
                     }
                 }
             }
@@ -403,7 +406,7 @@ namespace OmniVCamController
                 RetainInteractiveTriggerAfterRuntimeChange(request, cancellationVersion);
                 return;
             }
-            if (DeferInteractiveDefaultSwitch(request)) return;
+            if (HoldInteractiveProject(request) || DeferInteractiveDefaultSwitch(request)) return;
             if (await TryPlayInteractiveComboAsync(request)) return;
             if (await TryWaitForInteractivePhasedHandoffAsync(request)) return;
             if (interactiveActive && interactiveCurrent != null && PreventsInteractiveInterruption(interactiveCurrent, request))
@@ -465,7 +468,7 @@ namespace OmniVCamController
                 RetainInteractiveTriggerAfterRuntimeChange(request, cancellationVersion);
                 return;
             }
-            if (DeferInteractiveDefaultSwitch(request)) return;
+            if (HoldInteractiveProject(request) || DeferInteractiveDefaultSwitch(request)) return;
             if (await TryPlayInteractiveComboAsync(request)) return;
             if (await TryWaitForInteractivePhasedHandoffAsync(request)) return;
             if (interactiveActive && interactiveCurrent != null && PreventsInteractiveInterruption(interactiveCurrent, request))
@@ -525,7 +528,7 @@ namespace OmniVCamController
             QueueInteractivePhasedContinuation();
             QueueInteractiveGroupContinuation();
             QueueInteractiveGroupDefaultIfNeeded();
-            if (interactiveQueue.Count == 0) return;
+            if (interactiveQueue.Count == 0 || IsPausedInteractiveProject(interactiveQueue.Peek().QueueRequest)) return;
             InteractivePlaybackEntry next = interactiveQueue.Dequeue();
             if (next.PhaseRun != null && next.Phase == InteractiveGroupPhase.End)
             {
@@ -845,6 +848,7 @@ namespace OmniVCamController
 
             public void ReloadAll()
             {
+                pauseSeconds.Value = owner.interactivePauseSeconds;
                 RefreshPauseHotkeyButton();
                 connectionLabel.Text = T("InteractiveConnection") +
                     (owner.activeState == null ? "-" : owner.GetConnectionTabTitle(owner.activeState));

@@ -2067,6 +2067,7 @@ internal static partial class InteractivePlaybackChecks
         object oldActive = Field(owner, "activeInteractiveProjectGroupId"), oldVersion = Field(owner, "interactiveProjectGroupVersion");
         object oldSwitchRandom = Field(owner, "interactiveGroupSwitchRandom"), oldSwitchHotkey = Field(owner, "interactiveGroupSwitchHotkey");
         object oldPauseHotkey = Field(owner, "interactivePauseHotkey");
+        object oldPauseSeconds = Field(owner, "interactivePauseSeconds");
         object[] originalMedia = media.Cast<object>().ToArray();
         var context = SynchronizationContext.Current;
         try
@@ -2148,6 +2149,7 @@ internal static partial class InteractivePlaybackChecks
             Set(state, "InteractiveGroupSwitchRandom", true); Set(state, "InteractiveGroupSwitchHotkey", switchHotkey);
             var pauseHotkey = Invoke(switchHotkey, "Clone"); Set(pauseHotkey, "KeyCode", Keys.F19);
             Set(state, "InteractivePauseHotkey", pauseHotkey);
+            Set(state, "InteractivePauseSeconds", 125);
             var saved = ((XElement)Invoke(owner, "SaveConnectionTabElement", state)).Element("InteractivePlayback");
             Invoke(owner, "LoadInteractivePlaybackElement", XElement.Parse(saved.ToString()));
             Check(((IList)Field(owner, "interactiveProjectGroups")).Count == 3 &&
@@ -2161,6 +2163,16 @@ internal static partial class InteractivePlaybackChecks
                 "Connection XML preserves general switch mode and shortcut modifiers");
             Check((Keys)Get(Field(owner, "interactivePauseHotkey"), "KeyCode") == Keys.F19 &&
                 Convert.ToInt32(Get(Field(owner, "interactivePauseHotkey"), "Modifiers")) == 7, "Connection XML preserves the pause shortcut and modifiers");
+            Check((int)saved.Element("PauseTriggers").Attribute("durationSeconds") == 125 && (int)Field(owner, "interactivePauseSeconds") == 125,
+                "Connection XML round-trips the configured trigger pause duration");
+            foreach (string value in new[] { null, "0", "86401", "invalid" })
+            {
+                var settings = new XElement(saved);
+                settings.Element("PauseTriggers").SetAttributeValue("durationSeconds", value);
+                Invoke(owner, "LoadInteractivePlaybackElement", settings);
+                Check((int)Field(owner, "interactivePauseSeconds") == 30 && (Keys)Get(Field(owner, "interactivePauseHotkey"), "KeyCode") == Keys.F19,
+                    "Missing or invalid durations fall back to 30 seconds without losing the shortcut");
+            }
             var invalid = XElement.Parse(saved.ToString()); invalid.SetAttributeValue("activeGroup", Guid.NewGuid());
             invalid.Element("Transitions").Add(new XElement("Transition", new XAttribute("from", Get(a, "Id")), new XAttribute("to", Guid.NewGuid()), new XAttribute("media", Get(media[0], "RuntimeId"))));
             Invoke(owner, "LoadInteractivePlaybackElement", invalid);
@@ -2180,6 +2192,7 @@ internal static partial class InteractivePlaybackChecks
             Check(Field(owner, "interactivePauseHotkey") == null, "Legacy settings do not bind a pause shortcut");
             Invoke(owner, "BindInteractiveProjectGroups", otherState);
             Check(Field(owner, "interactivePauseHotkey") == null, "A separate connection has its own pause shortcut");
+            Check((int)Field(owner, "interactivePauseSeconds") == 30, "New connections have an independent default pause duration");
             Check(!(bool)Field(owner, "interactiveGroupSwitchRandom") && Field(owner, "interactiveGroupSwitchHotkey") == null,
                 "A different connection has independent group switching settings");
             Invoke(owner, "BindInteractiveProjectGroups", state);
@@ -2244,7 +2257,11 @@ internal static partial class InteractivePlaybackChecks
                 CheckInteractiveHotkeyMaster(window, probe, a, b);
                 Check((bool)Field(window, "pauseHotkeyRegistered") && ((Button)Field(window, "pauseHotkeyButton")).Text.Contains("F19"),
                     "The pause shortcut is registered and visible");
-                var seconds = (NumericUpDown)Field(window, "pauseSeconds"); seconds.Value = 10;
+                var seconds = (NumericUpDown)Field(window, "pauseSeconds");
+                Check(seconds.Value == 125, "Returning to a connection restores its pause duration in the window");
+                seconds.Value = 10;
+                Invoke(window, "ReloadAll");
+                Check(seconds.Value == 10 && (int)Field(owner, "interactivePauseSeconds") == 10, "Editing the duration survives refresh without starting a pause");
                 Invoke(window, "WndProc", Message.Create(window.Handle, 0x0312, (IntPtr)0x5000, IntPtr.Zero));
                 long deadline = (long)Field(owner, "interactivePauseUntil");
                 seconds.Value = 20;
@@ -2296,7 +2313,8 @@ internal static partial class InteractivePlaybackChecks
                 var oldTrigger = ((IEnumerable)Field(owner, "interactiveTriggerRequests")).Cast<object>().Last();
                 Invoke(owner, "PauseInteractiveTriggers", 30);
                 Invoke(owner, "RequestInteractiveRoute", Route("sequential"), "held before group switch");
-                Check(((IList)Field(owner, "interactivePausedProjects")).Count == 1, "A paused trigger waits independently of group transitions");
+                var held = (IList)Field(owner, "interactivePausedProjects");
+                Check(held.Count == 2 && held.Contains(oldTrigger), "Pause holds both old and new project triggers independently of group transitions");
                 Invoke(owner, "SwitchInteractiveProjectGroup", a, "test");
                 Check(((IList)Field(owner, "interactivePausedProjects")).Count == 0 && (long)Field(owner, "interactivePauseUntil") != 0,
                     "Switching groups drops old held triggers without cancelling the pause");
@@ -2365,6 +2383,7 @@ internal static partial class InteractivePlaybackChecks
             SetField("activeInteractiveProjectGroupId", oldActive); SetField("interactiveProjectGroupVersion", oldVersion);
             SetField("interactiveGroupSwitchRandom", oldSwitchRandom); SetField("interactiveGroupSwitchHotkey", oldSwitchHotkey);
             SetField("interactivePauseHotkey", oldPauseHotkey);
+            SetField("interactivePauseSeconds", oldPauseSeconds);
             SetField("interactiveWindowOpen", true); SetField("processingInteractiveTriggers", false);
             media.Clear(); foreach (var item in originalMedia) media.Add(item);
             SynchronizationContext.SetSynchronizationContext(context);
@@ -2381,6 +2400,7 @@ internal static partial class InteractivePlaybackChecks
             // Avoid loading user configuration, contacting a camera or starting application timers.
             // Network recovery checks use only a temporary local TCP fixture.
             owner = FormatterServices.GetUninitializedObject(main);
+            SetField("interactivePauseSeconds", 30);
             media = (IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(Nested("InteractiveMediaItem")));
             foreach (string title in new[] { "A", "B", "A2", "B2" })
             {

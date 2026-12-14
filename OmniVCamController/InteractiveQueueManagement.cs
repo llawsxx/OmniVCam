@@ -15,18 +15,109 @@ namespace OmniVCamController
         private Task interactiveQueueEditTask;
         private readonly List<InteractiveTriggerRequest> interactivePausedProjects = new List<InteractiveTriggerRequest>();
         private long interactivePauseUntil;
+        private const int DefaultInteractivePauseSeconds = 30;
+        private const int MaximumInteractivePauseSeconds = 86400;
+        private int interactivePauseSeconds = DefaultInteractivePauseSeconds;
         private InteractiveHotkey interactivePauseHotkey;
 
         private void PauseInteractiveTriggers(int seconds)
         {
+            bool starting = interactivePauseUntil == 0;
             interactivePauseUntil = Stopwatch.GetTimestamp() + seconds * Stopwatch.Frequency;
             AppendInteractiveLog(TF("InteractivePauseStarted", seconds));
             interactiveForm?.RefreshInteractivePause();
+            if (starting) interactiveQueueEditTask = PauseInteractiveQueueAsync(interactiveQueueEditTask, interactiveTriggerCancellationVersion);
         }
 
-        private void ResumeInteractiveTriggers()
+        private bool IsPausedInteractiveProject(InteractiveTriggerRequest request)
         {
-            if (interactivePauseUntil == 0) return;
+            return interactivePauseUntil != 0 && request?.IsProjectInvocation == true && request != interactiveCurrent?.QueueRequest;
+        }
+
+        private bool HoldInteractiveProject(InteractiveTriggerRequest request)
+        {
+            if (!IsPausedInteractiveProject(request)) return false;
+            if (!IsStaleInteractiveGroupRequest(request) && !interactivePausedProjects.Contains(request))
+                interactivePausedProjects.Add(request);
+            return true;
+        }
+
+        private void HoldUnsentInteractiveProjects()
+        {
+            var pending = interactivePending?.QueueRequest;
+            var waiting = new HashSet<InteractiveTriggerRequest>(interactiveQueue.Select(entry => entry.QueueRequest).Concat(interactiveTriggerRequests)
+                .Where(request => request != pending && IsPausedInteractiveProject(request)));
+            if (waiting.Count == 0) return;
+            foreach (var request in waiting) HoldInteractiveProject(request);
+            var entries = interactiveQueue.Where(entry => !waiting.Contains(entry.QueueRequest)).ToList();
+            var requests = interactiveTriggerRequests.Where(request => !waiting.Contains(request)).ToList();
+            interactiveQueue.Clear();
+            foreach (var entry in entries) interactiveQueue.Enqueue(entry);
+            interactiveTriggerRequests.Clear();
+            foreach (var request in requests) interactiveTriggerRequests.Enqueue(request);
+            if (waiting.Contains(interactiveProtectedHandoff?.Request)) CancelInteractiveProtectedHandoff();
+            interactiveStatusRevision++;
+            interactiveForm?.RefreshRuntime();
+        }
+
+        private async Task PauseInteractiveQueueAsync(Task previous, int cancellationVersion)
+        {
+            if (previous != null) await previous;
+            await WaitForInteractiveNextQueueAsync();
+            if (cancellationVersion != interactiveTriggerCancellationVersion || interactivePauseUntil == 0) return;
+            HoldUnsentInteractiveProjects();
+            var pending = interactivePending;
+            if (!IsPausedInteractiveProject(pending?.QueueRequest)) return;
+
+            int version = interactiveRuntimeVersion;
+            int revision = interactiveStatusRevision;
+            int generation = commandClient.Generation;
+            string status = await SendRawCommandAsync("STATUS");
+            if (generation != commandClient.Generation || !await ReconcileInteractiveBackendStatusAsync(status, version, revision, false)) return;
+            if (interactivePending == pending && IsPausedInteractiveProject(pending.QueueRequest))
+                await WithdrawInteractiveProjectAsync(ParseStatusLong(status, "actual_frame_id="));
+            else if (interactiveCurrent == pending)
+                await EnsureInteractiveNextQueuedAsync();
+        }
+
+        private async Task<bool> ClearInteractiveLookaheadAsync(long anchor)
+        {
+            if (anchor <= 0) return false;
+            string command = "PLAY_NEXT_CLEAR " + anchor.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            string reply = await SendRawCommandAsync(command);
+            AppendInteractiveLog("> " + command + Environment.NewLine + "< " + reply);
+            return reply != null && reply.StartsWith("OK", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private async Task WithdrawInteractiveProjectAsync(long anchor)
+        {
+            var pending = interactivePending;
+            int version = interactiveRuntimeVersion;
+            bool cleared = await ClearInteractiveLookaheadAsync(anchor);
+            if (version != interactiveRuntimeVersion || pending != interactivePending) return;
+            if (!cleared)
+            {
+                AppendInteractiveLog(T("InteractiveQueueEditFailed"));
+                return;
+            }
+            pending.MinimumBackendFrameId = Math.Max(pending.MinimumBackendFrameId, Math.Max(interactiveObservedBackendFrameId, Math.Max(anchor, pending.BackendFrameId)));
+            pending.BackendFrameId = 0;
+            pending.ReplaceAfterFrameId = 0;
+            pending.RequiresOutputConfirmation = false;
+            interactivePending = null;
+            interactivePendingSource = string.Empty;
+            PrependInteractiveEntry(pending);
+            HoldUnsentInteractiveProjects();
+            await EnsureInteractiveNextQueuedAsync();
+        }
+
+        private async Task ResumeInteractiveTriggers()
+        {
+            long deadline = interactivePauseUntil;
+            if (deadline == 0) return;
+            await WaitForInteractiveQueueEditsAsync();
+            if (deadline != interactivePauseUntil) return;
+            HoldUnsentInteractiveProjects();
             interactivePauseUntil = 0;
             var projects = OrderInteractiveRequests(interactivePausedProjects).ToList();
             interactivePausedProjects.Clear();
@@ -194,16 +285,19 @@ namespace OmniVCamController
                 await interactiveQueueEditTask;
         }
 
+        private bool EditHeldInteractiveProject(InteractiveTriggerRequest selected, bool remove)
+        {
+            if (selected == null || !interactivePausedProjects.Contains(selected)) return false;
+            if (remove) interactivePausedProjects.Remove(selected);
+            else selected.ManualQueueOrder = ++interactiveManualQueueOrder;
+            AppendInteractiveLog(T(remove ? "InteractiveQueueRemoved" : "InteractiveQueuePromoted") + selected.RouteName);
+            interactiveForm?.RefreshRuntime();
+            return true;
+        }
+
         private Task ScheduleInteractiveQueueEdit(InteractiveTriggerRequest selected, bool remove)
         {
-            if (selected != null && interactivePausedProjects.Contains(selected))
-            {
-                if (remove) interactivePausedProjects.Remove(selected);
-                else selected.ManualQueueOrder = ++interactiveManualQueueOrder;
-                AppendInteractiveLog(T(remove ? "InteractiveQueueRemoved" : "InteractiveQueuePromoted") + selected.RouteName);
-                interactiveForm?.RefreshRuntime();
-                return Task.CompletedTask;
-            }
+            if (EditHeldInteractiveProject(selected, remove)) return Task.CompletedTask;
             var previous = interactiveQueueEditTask;
             int version = interactiveRuntimeVersion;
             interactiveQueueEditTask = EditInteractiveQueueAsync(previous, selected, remove, version);
@@ -215,6 +309,7 @@ namespace OmniVCamController
             if (previous != null) await previous;
             await WaitForInteractiveNextQueueAsync();
             if (version != interactiveRuntimeVersion || !interactiveWindowOpen) return;
+            if (EditHeldInteractiveProject(selected, remove)) return;
             // A fresh output snapshot prevents editing a destination that has already started.
             if (interactiveCurrent != null && (selected != null || interactiveProtectedHandoff?.Request.IsProjectInvocation == true))
             {
@@ -307,11 +402,9 @@ namespace OmniVCamController
                 else
                 {
                     long anchor = interactiveCurrent?.BackendFrameId ?? 0;
-                    string command = "PLAY_NEXT_CLEAR " + anchor.ToString(System.Globalization.CultureInfo.InvariantCulture);
-                    string reply = await SendRawCommandAsync(command);
+                    bool cleared = await ClearInteractiveLookaheadAsync(anchor);
                     if (version != interactiveRuntimeVersion) return;
-                    AppendInteractiveLog("> " + command + Environment.NewLine + "< " + reply);
-                    if (reply == null || !reply.StartsWith("OK", StringComparison.OrdinalIgnoreCase))
+                    if (!cleared)
                     {
                         restore();
                         return;
@@ -338,7 +431,7 @@ namespace OmniVCamController
             private bool pauseHotkeyRegistered;
             private Button pauseHotkeyButton;
             private readonly Timer pauseTimer = new Timer { Interval = 200 };
-            private readonly NumericUpDown pauseSeconds = new NumericUpDown { Minimum = 1, Maximum = 86400, Value = 30, Width = 72 };
+            private readonly NumericUpDown pauseSeconds = new NumericUpDown { Minimum = 1, Maximum = MaximumInteractivePauseSeconds, Value = DefaultInteractivePauseSeconds, Width = 72 };
             private Button pauseButton;
             private Button resumeButton;
 
@@ -346,10 +439,11 @@ namespace OmniVCamController
             {
                 var controls = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(12, 0, 0, 0) };
                 controls.Controls.Add(new Label { Text = T("InteractivePauseSeconds"), AutoSize = true, Padding = new Padding(0, 6, 0, 0) });
+                pauseSeconds.ValueChanged += (_, __) => owner.interactivePauseSeconds = (int)pauseSeconds.Value;
                 controls.Controls.Add(pauseSeconds);
                 pauseButton = MakeButton(T("InteractivePauseTriggers"), (_, __) => StartInteractivePause());
                 controls.Controls.Add(pauseButton);
-                resumeButton = MakeButton(TF("InteractiveResumeTriggers", pauseSeconds.Maximum), (_, __) => owner.ResumeInteractiveTriggers());
+                resumeButton = MakeButton(TF("InteractiveResumeTriggers", pauseSeconds.Maximum), async (_, __) => await owner.ResumeInteractiveTriggers());
                 resumeButton.MinimumSize = resumeButton.GetPreferredSize(Size.Empty);
                 resumeButton.Text = T("InteractiveResumeNow");
                 resumeButton.Enabled = false;
@@ -357,9 +451,9 @@ namespace OmniVCamController
                 pauseHotkeyButton = MakeButton(T("InteractivePauseHotkey"), (_, __) => EditPauseHotkey());
                 controls.Controls.Add(pauseHotkeyButton);
                 header.Controls.Add(controls);
-                pauseTimer.Tick += (_, __) =>
+                pauseTimer.Tick += async (_, __) =>
                 {
-                    if (Stopwatch.GetTimestamp() >= owner.interactivePauseUntil) owner.ResumeInteractiveTriggers();
+                    if (Stopwatch.GetTimestamp() >= owner.interactivePauseUntil) await owner.ResumeInteractiveTriggers();
                     else RefreshInteractivePause();
                 };
                 Disposed += (_, __) => pauseTimer.Dispose();

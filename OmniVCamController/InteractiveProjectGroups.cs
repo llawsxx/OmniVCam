@@ -126,6 +126,7 @@ namespace OmniVCamController
             interactiveGroupSwitchRandom = state.InteractiveGroupSwitchRandom;
             interactiveGroupSwitchHotkey = state.InteractiveGroupSwitchHotkey;
             interactivePauseHotkey = state.InteractivePauseHotkey;
+            interactivePauseSeconds = state.InteractivePauseSeconds;
             activeInteractiveProjectGroupId = state.ActiveInteractiveProjectGroupId;
             EnsureInteractiveProjectGroups();
             activeInteractiveProjectGroupId = CurrentInteractiveProjectGroup.Id;
@@ -367,7 +368,8 @@ namespace OmniVCamController
                 new XElement("GroupSwitch", new XAttribute("random", state.InteractiveGroupSwitchRandom),
                     new XAttribute("hotkey", state.InteractiveGroupSwitchHotkey == null ? string.Empty : state.InteractiveGroupSwitchHotkey.KeyCode.ToString()),
                     new XAttribute("modifiers", state.InteractiveGroupSwitchHotkey == null ? string.Empty : state.InteractiveGroupSwitchHotkey.Modifiers.ToString())),
-                new XElement("PauseTriggers", new XAttribute("hotkey", state.InteractivePauseHotkey?.KeyCode.ToString() ?? string.Empty),
+                new XElement("PauseTriggers", new XAttribute("durationSeconds", state.InteractivePauseSeconds),
+                    new XAttribute("hotkey", state.InteractivePauseHotkey?.KeyCode.ToString() ?? string.Empty),
                     new XAttribute("modifiers", state.InteractivePauseHotkey?.Modifiers.ToString() ?? string.Empty)),
                 new XElement("Media", state.InteractiveMedia.Select(SaveInteractiveMediaElement)),
                 new XElement("Groups", groups.Select(group => new XElement("Group",
@@ -403,6 +405,8 @@ namespace OmniVCamController
             interactiveGroupSwitchHotkey = ParseInteractiveHotkey(GetAttribute(switchSettings, "hotkey", string.Empty),
                 GetAttribute(switchSettings, "modifiers", string.Empty));
             var pauseSettings = element?.Element("PauseTriggers");
+            interactivePauseSeconds = int.TryParse((string)pauseSettings?.Attribute("durationSeconds"), out int seconds) &&
+                seconds >= 1 && seconds <= MaximumInteractivePauseSeconds ? seconds : DefaultInteractivePauseSeconds;
             interactivePauseHotkey = ParseInteractiveHotkey((string)pauseSettings?.Attribute("hotkey"), (string)pauseSettings?.Attribute("modifiers"));
             var groups = element?.Element("Groups");
             if (groups != null)

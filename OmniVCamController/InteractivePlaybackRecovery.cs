@@ -93,7 +93,10 @@ namespace OmniVCamController
             // remains valid until an explicit stop, window close or group switch.
             if (cancellationVersion == interactiveTriggerCancellationVersion && interactiveWindowOpen && !closingMainForm &&
                 !IsStaleInteractiveGroupRequest(request) && !interactiveTriggerRequests.Contains(request))
-                PrependInteractiveTrigger(request);
+            {
+                if (!HoldInteractiveProject(request)) PrependInteractiveTrigger(request);
+                else interactiveForm?.RefreshRuntime();
+            }
         }
 
         private async Task<bool> VerifyInteractivePlaybackAsync()
@@ -119,6 +122,15 @@ namespace OmniVCamController
             }
             if (queueNext && interactiveActive && !interactiveNeedsStatusCheck)
             {
+                if (interactivePauseUntil != 0 && (interactiveQueueEditTask == null || interactiveQueueEditTask.IsCompleted))
+                {
+                    HoldUnsentInteractiveProjects();
+                    if (IsPausedInteractiveProject(interactivePending?.QueueRequest))
+                    {
+                        interactiveQueueEditTask = WithdrawInteractiveProjectAsync(ParseStatusLong(reply, "actual_frame_id="));
+                        await interactiveQueueEditTask;
+                    }
+                }
                 await EnsureInteractiveNextQueuedAsync();
                 AdvanceInteractiveDefaultAutoSwitch(System.Diagnostics.Stopwatch.GetTimestamp(),
                     string.Equals(ParseStatusString(reply, "state="), "playing", StringComparison.OrdinalIgnoreCase));
@@ -185,7 +197,7 @@ namespace OmniVCamController
                 interactiveCurrent != null && interactivePending == null && interactiveQueue.Count == 0 &&
                 (interactiveCurrent.IsGroupTransition || (!interactiveCurrent.Loop &&
                     (interactiveCurrent.GroupLoop == null || interactiveCurrent.GroupLoop.Cancelled) &&
-                    (CurrentInteractiveProjectGroup.DefaultMediaId != Guid.Empty || interactiveCurrent.ObsPlayback != null))) &&
+                    (interactivePauseUntil != 0 || CurrentInteractiveProjectGroup.DefaultMediaId != Guid.Empty || interactiveCurrent.ObsPlayback != null))) &&
                 InputSummariesEqual(actual, interactiveCurrent.InputSummary) && !IsObsoleteInteractiveTransitionFrame(actualFrameId) &&
                 (actualFrameId == 0 || actualFrameId > interactiveCurrent.MinimumBackendFrameId) &&
                 (actualFrameId == 0 || interactiveCurrent.BackendFrameId == 0 || actualFrameId == interactiveCurrent.BackendFrameId))
@@ -223,7 +235,8 @@ namespace OmniVCamController
                 ResetInteractivePlaybackWatchdog();
                 // If the next item was not opened, re-submit it once after reconnection. This replaces the backend's
                 // pending command if it survived; it does not replay an input already decoding into output queues.
-                if (wasUnverified && interactivePending != null && !InputSummariesEqual(decoded, interactivePending.InputSummary))
+                if (wasUnverified && interactivePending != null && !IsPausedInteractiveProject(interactivePending.QueueRequest) &&
+                    !InputSummariesEqual(decoded, interactivePending.InputSummary))
                 {
                     interactiveStatusRevision++;
                     PrependInteractiveEntry(interactivePending);
@@ -249,7 +262,7 @@ namespace OmniVCamController
                 // PLAY_NEXT may intentionally be waiting for a normal (non-interactive) input to finish.
                 interactiveNeedsStatusCheck = false;
                 ResetInteractivePlaybackWatchdog();
-                if (wasUnverified && !InputSummariesEqual(decoded, interactivePending.InputSummary))
+                if (wasUnverified && !IsPausedInteractiveProject(interactivePending.QueueRequest) && !InputSummariesEqual(decoded, interactivePending.InputSummary))
                 {
                     interactiveStatusRevision++;
                     PrependInteractiveEntry(interactivePending);
@@ -287,6 +300,12 @@ namespace OmniVCamController
             if (interactiveRecoveryEntry == null)
             {
                 if (interactiveMismatchSince == DateTime.MinValue || DateTime.UtcNow - interactiveMismatchSince < InteractivePlaybackMismatchTimeout) return;
+                if (interactivePauseUntil != 0)
+                {
+                    if (interactiveQueueEditTask != null && !interactiveQueueEditTask.IsCompleted) return;
+                    HoldUnsentInteractiveProjects();
+                    if (IsPausedInteractiveProject(interactivePending?.QueueRequest)) return;
+                }
                 QueueInteractiveGroupContinuation();
                 InteractivePlaybackEntry next = interactivePending;
                 if (next == null && interactiveQueue.Count == 0 && interactiveTriggerRequests.Count > 0)
