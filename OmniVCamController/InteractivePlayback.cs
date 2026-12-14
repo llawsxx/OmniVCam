@@ -106,6 +106,8 @@ namespace OmniVCamController
             interactiveNextQueueTask = null;
             if (clearTriggerRequests)
             {
+                interactivePauseUntil = 0;
+                interactivePausedProjects.Clear();
                 interactiveTriggerCancellationVersion++;
                 interactiveProcessingTrigger = null;
                 interactiveTriggerRequests.Clear();
@@ -262,6 +264,7 @@ namespace OmniVCamController
                 IsInteractiveProjectEntry(interactiveStartingEntry, id) ||
                 IsInteractiveProjectEntry(interactiveSendingNext, id) ||
                 interactiveQueue.Any(entry => IsInteractiveProjectEntry(entry, id)) ||
+                interactivePausedProjects.Any(request => IsInteractiveProjectRequest(request, id)) ||
                 interactiveTriggerRequests.Any(request => IsInteractiveProjectRequest(request, id)) ||
                 IsInteractiveProjectRequest(interactiveProcessingTrigger, id) ||
                 IsInteractiveProjectRequest(interactiveProtectedHandoff?.Request, id);
@@ -277,20 +280,14 @@ namespace OmniVCamController
                 AppendInteractiveLog(source + " - " + route.Name + ": " + T("InteractiveRepeatedTriggerIgnored"));
                 return;
             }
-            var comboRequest = BuildInteractiveComboRequest(route);
+            bool paused = interactivePauseUntil != 0;
+            var comboRequest = paused ? null : BuildInteractiveComboRequest(route);
             List<InteractivePlaybackEntry> entries = comboRequest?.Entries ?? BuildInteractiveEntries(route);
             if (entries.Count == 0)
             {
                 AppendInteractiveLog(source + " - " + T(route.RandomSelectionUnavailable ? "InteractiveCombinationUnavailable" : "InteractiveNoPlayableMedia"));
                 return;
             }
-
-            // A waiting idle video yields to a real trigger, including a default waiting behind protected media.
-            var waiting = interactiveTriggerRequests.Where(request => request.IsGroupTransition ||
-                !request.Entries.All(entry => entry.IsGroupDefault)).ToList();
-            interactiveTriggerRequests.Clear();
-            foreach (var request in waiting) interactiveTriggerRequests.Enqueue(request);
-            if (!interactiveActive && interactiveTriggerRequests.Count == 0) BeginInteractiveMode();
 
             var triggerRequest = comboRequest ?? new InteractiveTriggerRequest { Entries = entries };
             BindInteractiveQueueRequest(triggerRequest, route);
@@ -299,15 +296,30 @@ namespace OmniVCamController
             triggerRequest.ProjectGroupId = activeInteractiveProjectGroupId;
             triggerRequest.Immediate = route.Immediate;
             triggerRequest.Source = source;
-            interactiveTriggerRequests.Enqueue(triggerRequest);
+            string mode = paused ? T("InteractiveHeld") : comboRequest != null ? T("InteractiveCombo") : route.Immediate ? "PLAY" : "PLAY_NEXT";
+            AppendInteractiveLog(source + " - " + route.Name + " [" + mode + "] " + string.Join(" → ", entries.Select(FormatInteractiveEntry)));
+            if (paused)
+            {
+                interactivePausedProjects.Add(triggerRequest);
+                interactiveForm?.RefreshRuntime();
+                return;
+            }
+            EnqueueInteractiveProjects(new[] { triggerRequest });
+        }
+
+        private void EnqueueInteractiveProjects(IEnumerable<InteractiveTriggerRequest> projects)
+        {
+            var waiting = interactiveTriggerRequests.Where(request => request.IsGroupTransition ||
+                !request.Entries.All(entry => entry.IsGroupDefault)).ToList();
+            interactiveTriggerRequests.Clear();
+            foreach (var request in waiting) interactiveTriggerRequests.Enqueue(request);
+            if (!interactiveActive && interactiveTriggerRequests.Count == 0) BeginInteractiveMode();
+            foreach (var project in projects) interactiveTriggerRequests.Enqueue(project);
             SortInteractiveTriggerQueue();
             if (interactiveProtectedHandoff?.Request.IsProjectInvocation == true) ScheduleInteractiveQueueEdit(null, false);
             if (interactiveProtectedHandoff != null && !interactiveProtectedHandoff.Request.IsGroupTransition &&
                 interactiveProtectedHandoff.Request.Entries.All(entry => entry.IsGroupDefault))
                 CancelInteractiveProtectedHandoff();
-            AppendInteractiveLog(source + " - " + route.Name + " [" +
-                (comboRequest != null ? T("InteractiveCombo") : route.Immediate ? "PLAY" : "PLAY_NEXT") + "] " +
-                string.Join(" → ", entries.Select(FormatInteractiveEntry)));
             interactiveForm?.RefreshRuntime();
             if (!processingInteractiveTriggers) _ = ProcessInteractiveTriggerRequestsAsync();
         }
@@ -661,6 +673,7 @@ namespace OmniVCamController
             if (interactivePending != null) parts.Add(T("InteractiveNext") + FormatInteractiveEntry(interactivePending));
             parts.AddRange(interactiveQueue.Select((entry, index) => (index + 1) + ". " + FormatInteractiveEntry(entry)));
             parts.AddRange(interactiveTriggerRequests.Select(request => T("InteractivePendingAction") + request.RouteName));
+            parts.AddRange(OrderInteractiveRequests(interactivePausedProjects).Select(request => T("InteractiveHeld") + " " + request.RouteName));
             return parts.Count == 0 ? T("InteractiveQueueEmpty") : string.Join(Environment.NewLine, parts);
         }
 
@@ -726,6 +739,7 @@ namespace OmniVCamController
                     RegisterRouteHotkeys();
                 };
                 header.Controls.Add(hotkeysEnabledBox);
+                AddInteractivePauseControls(header);
                 root.Controls.Add(header, 0, 0);
 
                 routeButtons.Dock = DockStyle.Fill;
@@ -831,6 +845,7 @@ namespace OmniVCamController
 
             public void ReloadAll()
             {
+                RefreshPauseHotkeyButton();
                 connectionLabel.Text = T("InteractiveConnection") +
                     (owner.activeState == null ? "-" : owner.GetConnectionTabTitle(owner.activeState));
                 RefreshMedia();
@@ -963,6 +978,7 @@ namespace OmniVCamController
             public void RefreshRuntime()
             {
                 if (IsDisposed) return;
+                RefreshInteractivePause();
                 RefreshInteractiveQueueView();
             }
 
@@ -1157,7 +1173,7 @@ namespace OmniVCamController
                     if (dialog.ShowDialog(this) != DialogResult.OK) return;
                     var edited = new InteractiveRouteItem();
                     dialog.Apply(edited);
-                    if (owner.IsInteractiveGroupSwitchHotkey(edited.Hotkey) || owner.HasInteractiveDefaultHotkey(edited.Hotkey) || owner.interactiveProjectGroups.Any(group => SameInteractiveHotkey(group.Hotkey, edited.Hotkey)))
+                    if (owner.IsInteractiveControlHotkey(edited.Hotkey) || owner.HasInteractiveDefaultHotkey(edited.Hotkey) || owner.interactiveProjectGroups.Any(group => SameInteractiveHotkey(group.Hotkey, edited.Hotkey)))
                     { MessageBox.Show(this, T("InteractiveGroupHotkeyConflict")); return; }
                     if (route == null)
                     {
@@ -1193,6 +1209,7 @@ namespace OmniVCamController
                 if (!IsHandleCreated || !Visible || !owner.interactiveWindowOpen || owner.closingMainForm || owner.interactiveHotkeysDisabled) return;
                 RegisterProjectGroupHotkeys();
                 RegisterDefaultPlaybackHotkeys();
+                RegisterPauseHotkey();
                 int index = 0;
                 foreach (InteractiveRouteItem route in owner.interactiveRoutes)
                 {
@@ -1212,6 +1229,8 @@ namespace OmniVCamController
                 registeredRoutes.Clear();
                 UnregisterProjectGroupHotkeys();
                 UnregisterDefaultPlaybackHotkeys();
+                if (IsHandleCreated && pauseHotkeyRegistered) UnregisterHotKey(Handle, PauseHotkeyId);
+                pauseHotkeyRegistered = false;
             }
 
             protected override void OnVisibleChanged(EventArgs e)
@@ -1237,6 +1256,12 @@ namespace OmniVCamController
             {
                 if (HandleDefaultPlaybackHotkey(m)) return;
                 const int WM_HOTKEY = 0x0312;
+                if (m.Msg == WM_HOTKEY && Visible && owner.interactiveWindowOpen && !owner.closingMainForm && !owner.interactiveHotkeysDisabled &&
+                    pauseHotkeyRegistered && m.WParam.ToInt32() == PauseHotkeyId)
+                {
+                    StartInteractivePause();
+                    return;
+                }
                 if (m.Msg == WM_HOTKEY && Visible && owner.interactiveWindowOpen && !owner.closingMainForm && !owner.interactiveHotkeysDisabled &&
                     groupSwitchHotkeyRegistered && m.WParam.ToInt32() == GroupSwitchHotkeyId)
                 {

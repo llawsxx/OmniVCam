@@ -123,6 +123,10 @@ The main window includes a **log viewer** panel on the left side that displays F
 
 Select **Interactive Playback** in the controller's main window to open the separate interactive-playback window. Media-library and project settings belong to the active connection tab and are saved in `OmniVCamController.xml`; the queue and operation history show runtime activity.
 
+Set **Pause (seconds)** (1–86400, default 30) and select **Pause project triggers**. Current playback and previously queued projects continue. New triggers from buttons, double-clicks and hotkeys appear as **On hold** and can be removed or promoted. When the countdown ends or you select **Resume now**, the held projects follow queue priority, with ties in trigger order. The first uses its configured trigger mode; the rest queue behind it so multiple `PLAY` requests do not overwrite each other. Clearing the queue or closing the window cancels the pause and discards held projects. Switching groups discards the previous group's held projects but keeps the countdown running.
+
+Select **Pause hotkey** to assign a global shortcut for this connection. Backspace or Delete clears the binding. It follows **Enable interactive hotkeys** and works while the window is minimized. Each press of the pause button or shortcut restarts the countdown from the current duration, without adding time to the previous deadline or releasing held projects. Use the separate **Resume now** button to resume early.
+
 The project list and trigger buttons show each project's trigger count. Button clicks, double-clicks and hotkeys share the same count; combo hits and repeat triggers suppressed by the no-duplicate setting also count. Counts stay in memory for the current interactive window session: switching groups, refreshing, or stopping playback keeps them; closing and reopening the window resets every group to zero. They are not written to XML.
 
 ### Media and Projects

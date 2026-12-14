@@ -227,7 +227,7 @@ namespace OmniVCamController
             var keys = edited.DefaultPlaybacks.Select(item => item.Hotkey).Concat(new[] { edited.DefaultSwitchHotkey })
                 .Where(key => key != null && key.KeyCode != Keys.None).ToList();
             return keys.Select((key, index) => keys.Skip(index + 1).Any(other => SameInteractiveHotkey(key, other))).Any(match => match) ||
-                keys.Any(key => SameInteractiveHotkey(edited.Hotkey, key) || IsInteractiveGroupSwitchHotkey(key) || AllInteractiveProjectRoutes().Any(route => SameInteractiveHotkey(route.Hotkey, key)) ||
+                keys.Any(key => SameInteractiveHotkey(edited.Hotkey, key) || IsInteractiveControlHotkey(key) || AllInteractiveProjectRoutes().Any(route => SameInteractiveHotkey(route.Hotkey, key)) ||
                     interactiveProjectGroups.Any(group => group != original && (SameInteractiveHotkey(group.Hotkey, key) ||
                         SameInteractiveHotkey(group.DefaultSwitchHotkey, key) || group.DefaultPlaybacks.Any(item => SameInteractiveHotkey(item.Hotkey, key)))));
         }

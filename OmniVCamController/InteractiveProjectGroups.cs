@@ -40,6 +40,18 @@ namespace OmniVCamController
             return SameInteractiveHotkey(interactiveGroupSwitchHotkey, hotkey);
         }
 
+        private bool IsInteractiveControlHotkey(InteractiveHotkey hotkey)
+        {
+            return IsInteractiveGroupSwitchHotkey(hotkey) || SameInteractiveHotkey(interactivePauseHotkey, hotkey);
+        }
+
+        private bool InteractiveControlHotkeyConflict(InteractiveHotkey hotkey, InteractiveHotkey otherControl)
+        {
+            return hotkey != null && (SameInteractiveHotkey(otherControl, hotkey) || HasInteractiveDefaultHotkey(hotkey) ||
+                interactiveProjectGroups.Any(group => SameInteractiveHotkey(group.Hotkey, hotkey)) ||
+                AllInteractiveProjectRoutes().Any(route => SameInteractiveHotkey(route.Hotkey, hotkey)));
+        }
+
         private sealed class InteractiveProjectGroup
         {
             public Guid Id { get; set; } = Guid.NewGuid();
@@ -113,6 +125,7 @@ namespace OmniVCamController
             interactiveGroupTransitions = state.InteractiveGroupTransitions;
             interactiveGroupSwitchRandom = state.InteractiveGroupSwitchRandom;
             interactiveGroupSwitchHotkey = state.InteractiveGroupSwitchHotkey;
+            interactivePauseHotkey = state.InteractivePauseHotkey;
             activeInteractiveProjectGroupId = state.ActiveInteractiveProjectGroupId;
             EnsureInteractiveProjectGroups();
             activeInteractiveProjectGroupId = CurrentInteractiveProjectGroup.Id;
@@ -317,6 +330,7 @@ namespace OmniVCamController
             // Keep already requested transitions in order during rapid A -> B -> C switches.
             // Waiting project triggers from the previous group must not start after switching groups.
             var retained = interactiveTriggerRequests.Where(request => request.IsGroupTransition).ToList();
+            interactivePausedProjects.Clear();
             interactiveTriggerRequests.Clear();
             foreach (var request in retained) interactiveTriggerRequests.Enqueue(request);
             interactiveProjectGroupVersion++;
@@ -353,6 +367,8 @@ namespace OmniVCamController
                 new XElement("GroupSwitch", new XAttribute("random", state.InteractiveGroupSwitchRandom),
                     new XAttribute("hotkey", state.InteractiveGroupSwitchHotkey == null ? string.Empty : state.InteractiveGroupSwitchHotkey.KeyCode.ToString()),
                     new XAttribute("modifiers", state.InteractiveGroupSwitchHotkey == null ? string.Empty : state.InteractiveGroupSwitchHotkey.Modifiers.ToString())),
+                new XElement("PauseTriggers", new XAttribute("hotkey", state.InteractivePauseHotkey?.KeyCode.ToString() ?? string.Empty),
+                    new XAttribute("modifiers", state.InteractivePauseHotkey?.Modifiers.ToString() ?? string.Empty)),
                 new XElement("Media", state.InteractiveMedia.Select(SaveInteractiveMediaElement)),
                 new XElement("Groups", groups.Select(group => new XElement("Group",
                     new XAttribute("id", group.Id), new XAttribute("name", group.Name), SaveInteractiveDefaults(group),
@@ -386,6 +402,8 @@ namespace OmniVCamController
             interactiveGroupSwitchRandom = bool.TryParse(GetAttribute(switchSettings, "random", "false"), out randomOrder) && randomOrder;
             interactiveGroupSwitchHotkey = ParseInteractiveHotkey(GetAttribute(switchSettings, "hotkey", string.Empty),
                 GetAttribute(switchSettings, "modifiers", string.Empty));
+            var pauseSettings = element?.Element("PauseTriggers");
+            interactivePauseHotkey = ParseInteractiveHotkey((string)pauseSettings?.Attribute("hotkey"), (string)pauseSettings?.Attribute("modifiers"));
             var groups = element?.Element("Groups");
             if (groups != null)
                 foreach (var node in groups.Elements("Group"))
@@ -510,8 +528,7 @@ namespace OmniVCamController
                 using (var dialog = new GroupSwitchSettingsDialog(owner.interactiveGroupSwitchRandom, owner.interactiveGroupSwitchHotkey))
                 {
                     if (dialog.ShowDialog(this) != DialogResult.OK) return;
-                    if (dialog.Hotkey != null && (owner.HasInteractiveDefaultHotkey(dialog.Hotkey) || owner.interactiveProjectGroups.Any(group => SameInteractiveHotkey(group.Hotkey, dialog.Hotkey)) ||
-                        owner.AllInteractiveProjectRoutes().Any(route => SameInteractiveHotkey(route.Hotkey, dialog.Hotkey))))
+                    if (owner.InteractiveControlHotkeyConflict(dialog.Hotkey, owner.interactivePauseHotkey))
                     { MessageBox.Show(this, T("InteractiveGroupHotkeyConflict")); return; }
                     owner.interactiveGroupSwitchRandom = dialog.RandomOrder;
                     owner.interactiveGroupSwitchHotkey = dialog.Hotkey;
@@ -531,7 +548,7 @@ namespace OmniVCamController
                     string name = dialog.GroupName;
                     if (owner.interactiveProjectGroups.Any(group => (create || group != current) && string.Equals(group.Name, name, StringComparison.OrdinalIgnoreCase)))
                     { MessageBox.Show(this, T("InteractiveGroupNameExists")); return; }
-                    if (dialog.Hotkey != null && (owner.IsInteractiveGroupSwitchHotkey(dialog.Hotkey) || owner.HasInteractiveDefaultHotkey(dialog.Hotkey) || owner.interactiveProjectGroups.Any(group => (create || group != current) && SameInteractiveHotkey(group.Hotkey, dialog.Hotkey)) ||
+                    if (dialog.Hotkey != null && (owner.IsInteractiveControlHotkey(dialog.Hotkey) || owner.HasInteractiveDefaultHotkey(dialog.Hotkey) || owner.interactiveProjectGroups.Any(group => (create || group != current) && SameInteractiveHotkey(group.Hotkey, dialog.Hotkey)) ||
                         owner.AllInteractiveProjectRoutes().Any(route => SameInteractiveHotkey(route.Hotkey, dialog.Hotkey))))
                     { MessageBox.Show(this, T("InteractiveGroupHotkeyConflict")); return; }
                     var defaults = new InteractiveProjectGroup { Hotkey = dialog.Hotkey }; dialog.ApplyDefaults(defaults);

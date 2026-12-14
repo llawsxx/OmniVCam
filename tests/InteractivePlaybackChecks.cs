@@ -1271,8 +1271,8 @@ internal static partial class InteractivePlaybackChecks
     {
         var toggle = (CheckBox)Field(window, "hotkeysEnabledBox");
         IntPtr handle = probe.Handle;
-        int[] ids = { 0x7301, 0x7302, 0x7303 };
-        Keys[] keys = { Keys.F23, Keys.F21, Keys.F20 };
+        int[] ids = { 0x7301, 0x7302, 0x7303, 0x7304 };
+        Keys[] keys = { Keys.F23, Keys.F21, Keys.F20, Keys.F19 };
         var route = ((IList)Get(a, "Routes"))[0];
         string configuration = Save(route).ToString();
         int selection = (int)Get(route, "NextCombinationIndex");
@@ -1291,8 +1291,9 @@ internal static partial class InteractivePlaybackChecks
                 "Disabling hotkeys preserves playback and its pending media");
             for (int i = 0; i < keys.Length; i++)
                 Check(RegisterHotKey(handle, ids[i], 7, (uint)keys[i]), "Other applications can actually register a released shortcut: " + keys[i]);
-            foreach (int id in new[] { 0x5100, 0x6101, 0x6000 })
+            foreach (int id in new[] { 0x5100, 0x6101, 0x6000, 0x5000 })
                 Invoke(window, "WndProc", Message.Create(window.Handle, 0x0312, (IntPtr)id, IntPtr.Zero));
+            Check((long)Field(owner, "interactivePauseUntil") == 0, "Disabled pause shortcuts ignore late messages");
             Check(Equals(Field(owner, "activeInteractiveProjectGroupId"), Get(a, "Id")) &&
                 (int)Get(route, "NextCombinationIndex") == selection,
                 "Late disabled hotkey messages cannot trigger a project or switch groups");
@@ -1327,7 +1328,7 @@ internal static partial class InteractivePlaybackChecks
             foreach (int id in ids) UnregisterHotKey(handle, id);
             toggle.Checked = true;
         }
-        Console.WriteLine("PASS: session-wide hotkey master switch releases all three shortcut families to other Windows applications, preserves playback/configuration, ignores disabled messages, survives reload/reopen, and restores available registrations.");
+        Console.WriteLine("PASS: session-wide hotkey master switch releases shortcuts to other Windows applications, preserves playback/configuration, ignores disabled messages, survives reload/reopen, and restores available registrations.");
     }
 
     private static void CheckInteractiveWindowHotkeys()
@@ -2065,6 +2066,7 @@ internal static partial class InteractivePlaybackChecks
         object oldGroups = Field(owner, "interactiveProjectGroups"), oldTransitions = Field(owner, "interactiveGroupTransitions"), oldRoutes = Field(owner, "interactiveRoutes");
         object oldActive = Field(owner, "activeInteractiveProjectGroupId"), oldVersion = Field(owner, "interactiveProjectGroupVersion");
         object oldSwitchRandom = Field(owner, "interactiveGroupSwitchRandom"), oldSwitchHotkey = Field(owner, "interactiveGroupSwitchHotkey");
+        object oldPauseHotkey = Field(owner, "interactivePauseHotkey");
         object[] originalMedia = media.Cast<object>().ToArray();
         var context = SynchronizationContext.Current;
         try
@@ -2144,6 +2146,8 @@ internal static partial class InteractivePlaybackChecks
             var switchHotkey = New("InteractiveHotkey"); Set(switchHotkey, "KeyCode", Keys.F20);
             Set(switchHotkey, "Modifiers", Enum.ToObject(Nested("HotkeyModifiers"), 7));
             Set(state, "InteractiveGroupSwitchRandom", true); Set(state, "InteractiveGroupSwitchHotkey", switchHotkey);
+            var pauseHotkey = Invoke(switchHotkey, "Clone"); Set(pauseHotkey, "KeyCode", Keys.F19);
+            Set(state, "InteractivePauseHotkey", pauseHotkey);
             var saved = ((XElement)Invoke(owner, "SaveConnectionTabElement", state)).Element("InteractivePlayback");
             Invoke(owner, "LoadInteractivePlaybackElement", XElement.Parse(saved.ToString()));
             Check(((IList)Field(owner, "interactiveProjectGroups")).Count == 3 &&
@@ -2155,6 +2159,8 @@ internal static partial class InteractivePlaybackChecks
                 (Keys)Get(Field(owner, "interactiveGroupSwitchHotkey"), "KeyCode") == Keys.F20 &&
                 Convert.ToInt32(Get(Field(owner, "interactiveGroupSwitchHotkey"), "Modifiers")) == 7,
                 "Connection XML preserves general switch mode and shortcut modifiers");
+            Check((Keys)Get(Field(owner, "interactivePauseHotkey"), "KeyCode") == Keys.F19 &&
+                Convert.ToInt32(Get(Field(owner, "interactivePauseHotkey"), "Modifiers")) == 7, "Connection XML preserves the pause shortcut and modifiers");
             var invalid = XElement.Parse(saved.ToString()); invalid.SetAttributeValue("activeGroup", Guid.NewGuid());
             invalid.Element("Transitions").Add(new XElement("Transition", new XAttribute("from", Get(a, "Id")), new XAttribute("to", Guid.NewGuid()), new XAttribute("media", Get(media[0], "RuntimeId"))));
             Invoke(owner, "LoadInteractivePlaybackElement", invalid);
@@ -2171,7 +2177,9 @@ internal static partial class InteractivePlaybackChecks
             Check(!(bool)Field(owner, "interactiveGroupSwitchRandom") && Field(owner, "interactiveGroupSwitchHotkey") == null,
                 "Legacy and missing settings default to sequential switching without a shortcut");
             var otherState = New("ConnectionTabState");
+            Check(Field(owner, "interactivePauseHotkey") == null, "Legacy settings do not bind a pause shortcut");
             Invoke(owner, "BindInteractiveProjectGroups", otherState);
+            Check(Field(owner, "interactivePauseHotkey") == null, "A separate connection has its own pause shortcut");
             Check(!(bool)Field(owner, "interactiveGroupSwitchRandom") && Field(owner, "interactiveGroupSwitchHotkey") == null,
                 "A different connection has independent group switching settings");
             Invoke(owner, "BindInteractiveProjectGroups", state);
@@ -2207,6 +2215,10 @@ internal static partial class InteractivePlaybackChecks
             }
             finally { Thread.CurrentThread.CurrentUICulture = uiCulture; }
             SetField("interactiveGroupSwitchRandom", false); SetField("interactiveGroupSwitchHotkey", switchHotkey);
+            Check((bool)Invoke(owner, "IsInteractiveControlHotkey", Invoke(pauseHotkey, "Clone")) &&
+                (bool)Invoke(owner, "InteractiveControlHotkeyConflict", switchHotkey, switchHotkey) &&
+                (bool)Invoke(owner, "InteractiveControlHotkeyConflict", Get(route, "Hotkey"), switchHotkey) &&
+                !(bool)Invoke(owner, "InteractiveControlHotkeyConflict", pauseHotkey, switchHotkey), "Pause hotkeys are reserved and cannot shadow project or switch hotkeys");
             Check((bool)Invoke(owner, "IsInteractiveGroupSwitchHotkey", Invoke(switchHotkey, "Clone")), "Group and project edits detect the general switch shortcut as reserved");
             SetField("interactiveWindowOpen", false);
             using (var window = (Form)Activator.CreateInstance(Nested("InteractivePlaybackForm"), new object[] { owner }))
@@ -2230,6 +2242,16 @@ internal static partial class InteractivePlaybackChecks
                 Check((bool)Field(window, "groupSwitchHotkeyRegistered") && !RegisterHotKey(probeHandle, 0x7202, 7, (uint)Keys.F20),
                     "The general switch shortcut is actually registered with Windows");
                 CheckInteractiveHotkeyMaster(window, probe, a, b);
+                Check((bool)Field(window, "pauseHotkeyRegistered") && ((Button)Field(window, "pauseHotkeyButton")).Text.Contains("F19"),
+                    "The pause shortcut is registered and visible");
+                var seconds = (NumericUpDown)Field(window, "pauseSeconds"); seconds.Value = 10;
+                Invoke(window, "WndProc", Message.Create(window.Handle, 0x0312, (IntPtr)0x5000, IntPtr.Zero));
+                long deadline = (long)Field(owner, "interactivePauseUntil");
+                seconds.Value = 20;
+                Invoke(window, "WndProc", Message.Create(window.Handle, 0x0312, (IntPtr)0x5000, IntPtr.Zero));
+                Check(deadline > 0 && (long)Field(owner, "interactivePauseUntil") > deadline, "A second pause shortcut restarts rather than toggles the countdown");
+                ((Button)Field(window, "resumeButton")).PerformClick();
+                Check((long)Field(owner, "interactivePauseUntil") == 0, "The separate resume button ends a hotkey pause");
                 Invoke(window, "WndProc", Message.Create(window.Handle, 0x0312, (IntPtr)0x6101, IntPtr.Zero));
                 Check(Equals(Field(owner, "activeInteractiveProjectGroupId"), Get(b, "Id")) &&
                     ((IDictionary)Field(window, "registeredRoutes"))[0x5100] == ((IList)Get(b, "Routes"))[0],
@@ -2272,7 +2294,12 @@ internal static partial class InteractivePlaybackChecks
                 Check(((IEnumerable)Field(owner, "interactiveTriggerRequests")).Cast<object>().Count() == 1, "Selecting the current group does not replay its transition");
                 Invoke(owner, "RequestInteractiveRoute", ((IList)Get(b, "Routes"))[0], "target test");
                 var oldTrigger = ((IEnumerable)Field(owner, "interactiveTriggerRequests")).Cast<object>().Last();
+                Invoke(owner, "PauseInteractiveTriggers", 30);
+                Invoke(owner, "RequestInteractiveRoute", Route("sequential"), "held before group switch");
+                Check(((IList)Field(owner, "interactivePausedProjects")).Count == 1, "A paused trigger waits independently of group transitions");
                 Invoke(owner, "SwitchInteractiveProjectGroup", a, "test");
+                Check(((IList)Field(owner, "interactivePausedProjects")).Count == 0 && (long)Field(owner, "interactivePauseUntil") != 0,
+                    "Switching groups drops old held triggers without cancelling the pause");
                 var requests = ((IEnumerable)Field(owner, "interactiveTriggerRequests")).Cast<object>().ToArray();
                 Check(requests.Length == 2 && requests.All(item => (bool)Get(item, "IsGroupTransition")) &&
                     (bool)Invoke(owner, "IsStaleInteractiveGroupRequest", oldTrigger),
@@ -2337,6 +2364,7 @@ internal static partial class InteractivePlaybackChecks
             SetField("interactiveProjectGroups", oldGroups); SetField("interactiveGroupTransitions", oldTransitions); SetField("interactiveRoutes", oldRoutes);
             SetField("activeInteractiveProjectGroupId", oldActive); SetField("interactiveProjectGroupVersion", oldVersion);
             SetField("interactiveGroupSwitchRandom", oldSwitchRandom); SetField("interactiveGroupSwitchHotkey", oldSwitchHotkey);
+            SetField("interactivePauseHotkey", oldPauseHotkey);
             SetField("interactiveWindowOpen", true); SetField("processingInteractiveTriggers", false);
             media.Clear(); foreach (var item in originalMedia) media.Add(item);
             SynchronizationContext.SetSynchronizationContext(context);
@@ -2363,6 +2391,7 @@ internal static partial class InteractivePlaybackChecks
             main.GetField("random", PrivateInstance).SetValue(owner, new Random(17));
             main.GetField("interactiveQueue", PrivateInstance).SetValue(owner, Activator.CreateInstance(typeof(Queue<>).MakeGenericType(Nested("InteractivePlaybackEntry"))));
             main.GetField("interactiveTriggerRequests", PrivateInstance).SetValue(owner, Activator.CreateInstance(typeof(Queue<>).MakeGenericType(Nested("InteractiveTriggerRequest"))));
+            SetField("interactivePausedProjects", Activator.CreateInstance(typeof(List<>).MakeGenericType(Nested("InteractiveTriggerRequest"))));
             SetField("interactiveBackendEvents", Activator.CreateInstance(typeof(Queue<>).MakeGenericType(Nested("InteractiveBackendEvent"))));
             SetField("backendInputEvents", Activator.CreateInstance(typeof(Queue<>).MakeGenericType(Nested("BackendInputEvent"))));
             SetField("pendingScheduledObsEnds", Activator.CreateInstance(typeof(Queue<>).MakeGenericType(Nested("ScheduledObsAction"))));

@@ -211,6 +211,15 @@
   <data name="InteractivePendingAction" xml:space="preserve"><value>Pending action: </value></data>
   <data name="InteractiveQueueEmpty" xml:space="preserve"><value>Queue is empty</value></data>
   <data name="InteractiveClearQueue" xml:space="preserve"><value>Clear queue</value></data>
+  <data name="InteractivePauseSeconds" xml:space="preserve"><value>Pause (seconds)</value></data>
+  <data name="InteractivePauseTriggers" xml:space="preserve"><value>Pause project triggers</value></data>
+  <data name="InteractivePauseHotkey" xml:space="preserve"><value>Pause hotkey</value></data>
+  <data name="InteractivePauseHotkeyHint" xml:space="preserve"><value>Press a shortcut below, or Backspace or Delete to clear it. Pressing the shortcut again restarts the countdown using the current duration without resuming playback.</value></data>
+  <data name="InteractiveResumeNow" xml:space="preserve"><value>Resume now</value></data>
+  <data name="InteractiveResumeTriggers" xml:space="preserve"><value>Resume now ({0}s left)</value></data>
+  <data name="InteractiveHeld" xml:space="preserve"><value>On hold</value></data>
+  <data name="InteractivePauseStarted" xml:space="preserve"><value>Project triggers paused for {0} seconds. New triggers will wait in the queue.</value></data>
+  <data name="InteractivePauseEnded" xml:space="preserve"><value>Project triggers resumed.</value></data>
   <data name="InteractiveQueuePanel" xml:space="preserve"><value>Current and queued playback</value></data>
   <data name="InteractiveOperations" xml:space="preserve"><value>Operations</value></data>
   <data name="InteractiveLoop" xml:space="preserve"><value>Loop</value></data>
@@ -351,7 +360,7 @@
     <value>A group with this name already exists. Please use another name.</value>
   </data>
   <data name="InteractiveGroupHotkeyConflict" xml:space="preserve">
-    <value>This shortcut is already assigned to a group or project. Please choose another shortcut.</value>
+    <value>This shortcut is already assigned to another interactive action. Please choose another shortcut.</value>
   </data>
   <data name="InteractiveConfirmRemoveGroup" xml:space="preserve">
     <value>Remove group "{0}" and its projects and transitions?</value>

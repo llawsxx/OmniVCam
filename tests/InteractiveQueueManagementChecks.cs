@@ -121,6 +121,91 @@ internal static partial class InteractivePlaybackChecks
         finally { Invoke(owner, "ClearInteractiveRuntime", true); SetField("interactiveWindowOpen", oldWindow); Thread.CurrentThread.CurrentUICulture = culture; }
     }
 
+    private static void CheckInteractivePauseControls()
+    {
+        object oldWindow = Field(owner, "interactiveWindowOpen"), oldProcessing = Field(owner, "processingInteractiveTriggers");
+        object oldForm = Field(owner, "interactiveForm");
+        using (var window = (Form)Activator.CreateInstance(Nested("InteractivePlaybackForm"), new object[] { owner }))
+        try
+        {
+            Invoke(owner, "ClearInteractiveRuntime", true);
+            SetField("interactiveForm", window); SetField("interactiveWindowOpen", true); SetField("processingInteractiveTriggers", true);
+            var button = (Button)Field(window, "pauseButton");
+            var resume = (Button)Field(window, "resumeButton");
+            var seconds = (NumericUpDown)Field(window, "pauseSeconds");
+            var timer = (System.Windows.Forms.Timer)Field(window, "pauseTimer");
+            var view = (ListView)Field(window, "queueView");
+            seconds.Value = 42;
+            Invoke(button, "OnClick", EventArgs.Empty);
+            Check(timer.Enabled && button.Enabled && resume.Enabled && resume.Text.Contains("42"), "Pause starts a visible countdown on the separate resume button");
+            var first = Route("sequential"); Set(first, "IgnoreRetriggerWhilePlaying", true);
+            var second = Route("sequential"); Set(second, "Priority", 10); Set(second, "Immediate", false);
+            Invoke(owner, "RequestInteractiveRoute", first, "key");
+            Invoke(owner, "RequestInteractiveRoute", first, "duplicate");
+            Invoke(owner, "RequestInteractiveRoute", second, "button");
+            Invoke(timer, "OnTick", EventArgs.Empty);
+            var held = WaitingProjects();
+            long originalDeadline = (long)Field(owner, "interactivePauseUntil");
+            seconds.Value = 60;
+            Invoke(button, "OnClick", EventArgs.Empty);
+            Check((long)Field(owner, "interactivePauseUntil") > originalDeadline && resume.Text.Contains("60") &&
+                WaitingProjects().SequenceEqual(held) && WaitingTriggerCount() == 0, "Repeated pause restarts the chosen duration without releasing or duplicating projects");
+            Check(held.Length == 2 && !(bool)Get(held[0], "Immediate") && view.Items.Count == 2 && view.Items[0].Tag == held[0] &&
+                WaitingTriggerCount() == 0 && !(bool)Field(owner, "interactiveActive"), "Both trigger modes wait visibly by priority, respecting duplicate suppression without taking over playback");
+            Invoke(owner, "ScheduleInteractiveQueueEdit", held[1], false);
+            Check(WaitingProjects().First() == held[1] && WaitingTriggerCount() == 0, "Promotion preserves the pause");
+            Invoke(owner, "ScheduleInteractiveQueueEdit", held[0], true);
+            SetField("interactiveActive", true);
+            SetField("interactivePauseUntil", 1L);
+            Invoke(timer, "OnTick", EventArgs.Empty);
+            Invoke(timer, "OnTick", EventArgs.Empty);
+            Check(!timer.Enabled && !resume.Enabled && WaitingTriggerCount() == 1 && WaitingProjects().Single() == held[1],
+                "The deadline releases surviving projects once, even after a late timer tick");
+            Invoke(button, "OnClick", EventArgs.Empty);
+            Invoke(owner, "RequestInteractiveRoute", second, "manual resume");
+            Invoke(resume, "OnClick", EventArgs.Empty);
+            Check(!timer.Enabled && !resume.Enabled && WaitingTriggerCount() == 2, "Only the resume button releases held projects early");
+            Invoke(button, "OnClick", EventArgs.Empty);
+            Invoke(owner, "RequestInteractiveRoute", second, "before clear");
+            Invoke(owner, "ClearInteractiveRuntime", true);
+            Invoke(timer, "OnTick", EventArgs.Empty);
+            Check(!timer.Enabled && seconds.Enabled && WaitingProjects().Length == 0, "Clearing cancels the timer and discards held projects");
+        }
+        finally
+        {
+            SetField("interactiveForm", oldForm); Invoke(owner, "ClearInteractiveRuntime", true);
+            SetField("interactiveWindowOpen", oldWindow); SetField("processingInteractiveTriggers", oldProcessing);
+        }
+    }
+
+    private static async Task CheckPausedDispatchAsync(StreamReader reader, StreamWriter writer)
+    {
+        Invoke(owner, "ClearInteractiveRuntime", true);
+        SetField("interactiveWindowOpen", true); SetField("processingInteractiveTriggers", false);
+        var current = GroupBatch(media[0])[0]; QueueState(current, null); SetField("interactiveActive", true);
+        Invoke(owner, "PauseInteractiveTriggers", 60);
+        foreach (int index in new[] { 1, 2 })
+        {
+            var route = ComboRoute(media[index]); Set(route, "Immediate", true);
+            Invoke(owner, "RequestInteractiveRoute", route, "pause test");
+        }
+        var held = WaitingProjects();
+        Check(held.Length == 2 && WaitingTriggerCount() == 0 && !(bool)Field(owner, "processingInteractiveTriggers") &&
+            Field(owner, "interactiveCurrent") == current && Field(owner, "interactivePending") == null, "Held triggers cannot dispatch or prefetch during playback");
+        var first = ((IList)Get(held[0], "Entries"))[0]; var second = ((IList)Get(held[1], "Entries"))[0];
+        Invoke(owner, "ResumeInteractiveTriggers");
+        Check(await CompleteSoon(reader.ReadLineAsync(), "Resume checks output") == "STATUS", "Manual resume starts verification");
+        await writer.WriteLineAsync(BackendStatus(current, "playing", current));
+        Check((await CompleteSoon(reader.ReadLineAsync(), "Resume plays first")).StartsWith("PLAY " + Get(first, "Path")), "The first immediate project starts on resume");
+        await writer.WriteLineAsync("OK playing");
+        Check(await CompleteSoon(reader.ReadLineAsync(), "Second verifies first") == "STATUS", "The second trigger waits for output verification");
+        await writer.WriteLineAsync(BackendStatus(first, "playing", first));
+        Check((await CompleteSoon(reader.ReadLineAsync(), "Resume queues second")).StartsWith("PLAY_NEXT " + Get(second, "Path")), "Another immediate trigger queues instead of overwriting the first");
+        await writer.WriteLineAsync("OK queued");
+        for (int attempt = 0; attempt < 200 && (bool)Field(owner, "processingInteractiveTriggers"); attempt++) await Task.Delay(5);
+        Check(Field(owner, "interactiveCurrent") == first && Field(owner, "interactivePending") == second, "Manual resume retains both playback snapshots in FIFO order");
+    }
+
     private static async Task CheckQueueEditingTcpAsync(TcpListener listener, int port)
     {
         Action<string, int> ignore = (text, generation) => { };
@@ -134,6 +219,7 @@ internal static partial class InteractivePlaybackChecks
             peer = await CompleteSoon(accept, "Queue editing fixture connects");
             var reader = new StreamReader(peer.GetStream()); var writer = new StreamWriter(peer.GetStream()) { AutoFlush = true };
             await CompleteSoon(reader.ReadLineAsync(), "Queue editing initial STATUS"); await writer.WriteLineAsync("OK initial"); await CompleteSoon(connecting, "Queue fixture connected");
+            await CheckPausedDispatchAsync(reader, writer);
             for (int mode = 0; mode < 11; mode++)
             {
                 Invoke(owner, "ClearInteractiveRuntime", true);
@@ -271,6 +357,7 @@ internal static partial class InteractivePlaybackChecks
     private static void CheckInteractiveQueueManagement(Assembly assembly)
     {
         CheckQueuePriorityPolicies(assembly);
+        CheckInteractivePauseControls();
         var context = SynchronizationContext.Current;
         var listener = new TcpListener(IPAddress.Loopback, 0); listener.Start();
         int port = ((IPEndPoint)listener.LocalEndpoint).Port;
@@ -285,6 +372,7 @@ internal static partial class InteractivePlaybackChecks
             }
             finally { listener.Stop(); SetField("hostBox", null); SetField("portBox", null); SynchronizationContext.SetSynchronizationContext(context); }
         }
+        Console.WriteLine("PASS: timed trigger pause, countdown, priority, removal, repeat suppression, automatic and manual resume, FIFO TCP playback and cancellation.");
         Console.WriteLine("PASS: persisted project priorities, FIFO ties, manual queue promotion, project-wide deletion/reordering, transition barriers, protected handoff replacement, prefetched batch clearing, actual-start races, fresh replay identities, stopped/reopened-session dispatch isolation and localized detached priority editors.");
     }
 }

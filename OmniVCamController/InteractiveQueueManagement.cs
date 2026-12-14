@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
 using System.Linq;
 using System.Threading.Tasks;
@@ -12,6 +13,32 @@ namespace OmniVCamController
         private long interactiveQueueSequence;
         private long interactiveManualQueueOrder;
         private Task interactiveQueueEditTask;
+        private readonly List<InteractiveTriggerRequest> interactivePausedProjects = new List<InteractiveTriggerRequest>();
+        private long interactivePauseUntil;
+        private InteractiveHotkey interactivePauseHotkey;
+
+        private void PauseInteractiveTriggers(int seconds)
+        {
+            interactivePauseUntil = Stopwatch.GetTimestamp() + seconds * Stopwatch.Frequency;
+            AppendInteractiveLog(TF("InteractivePauseStarted", seconds));
+            interactiveForm?.RefreshInteractivePause();
+        }
+
+        private void ResumeInteractiveTriggers()
+        {
+            if (interactivePauseUntil == 0) return;
+            interactivePauseUntil = 0;
+            var projects = OrderInteractiveRequests(interactivePausedProjects).ToList();
+            interactivePausedProjects.Clear();
+            AppendInteractiveLog(T("InteractivePauseEnded"));
+            if (projects.Count == 0)
+            {
+                interactiveForm?.RefreshInteractivePause();
+                return;
+            }
+            foreach (var project in projects.Skip(1)) project.Immediate = false;
+            EnqueueInteractiveProjects(projects);
+        }
 
         private void BindInteractiveQueueRequest(InteractiveTriggerRequest request, InteractiveRouteItem route)
         {
@@ -66,7 +93,7 @@ namespace OmniVCamController
             var entries = new List<InteractivePlaybackEntry>();
             if (interactivePending != null) entries.Add(interactivePending);
             entries.AddRange(interactiveQueue);
-            return entries.Select(entry => entry.QueueRequest).Concat(interactiveTriggerRequests)
+            return entries.Select(entry => entry.QueueRequest).Concat(interactiveTriggerRequests).Concat(OrderInteractiveRequests(interactivePausedProjects))
                 .Where(request => request != null && request.IsProjectInvocation && request != current)
                 .Distinct().ToList();
         }
@@ -169,6 +196,14 @@ namespace OmniVCamController
 
         private Task ScheduleInteractiveQueueEdit(InteractiveTriggerRequest selected, bool remove)
         {
+            if (selected != null && interactivePausedProjects.Contains(selected))
+            {
+                if (remove) interactivePausedProjects.Remove(selected);
+                else selected.ManualQueueOrder = ++interactiveManualQueueOrder;
+                AppendInteractiveLog(T(remove ? "InteractiveQueueRemoved" : "InteractiveQueuePromoted") + selected.RouteName);
+                interactiveForm?.RefreshRuntime();
+                return Task.CompletedTask;
+            }
             var previous = interactiveQueueEditTask;
             int version = interactiveRuntimeVersion;
             interactiveQueueEditTask = EditInteractiveQueueAsync(previous, selected, remove, version);
@@ -299,6 +334,102 @@ namespace OmniVCamController
 
         private sealed partial class InteractivePlaybackForm
         {
+            private const int PauseHotkeyId = 0x5000;
+            private bool pauseHotkeyRegistered;
+            private Button pauseHotkeyButton;
+            private readonly Timer pauseTimer = new Timer { Interval = 200 };
+            private readonly NumericUpDown pauseSeconds = new NumericUpDown { Minimum = 1, Maximum = 86400, Value = 30, Width = 72 };
+            private Button pauseButton;
+            private Button resumeButton;
+
+            private void AddInteractivePauseControls(FlowLayoutPanel header)
+            {
+                var controls = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(12, 0, 0, 0) };
+                controls.Controls.Add(new Label { Text = T("InteractivePauseSeconds"), AutoSize = true, Padding = new Padding(0, 6, 0, 0) });
+                controls.Controls.Add(pauseSeconds);
+                pauseButton = MakeButton(T("InteractivePauseTriggers"), (_, __) => StartInteractivePause());
+                controls.Controls.Add(pauseButton);
+                resumeButton = MakeButton(TF("InteractiveResumeTriggers", pauseSeconds.Maximum), (_, __) => owner.ResumeInteractiveTriggers());
+                resumeButton.MinimumSize = resumeButton.GetPreferredSize(Size.Empty);
+                resumeButton.Text = T("InteractiveResumeNow");
+                resumeButton.Enabled = false;
+                controls.Controls.Add(resumeButton);
+                pauseHotkeyButton = MakeButton(T("InteractivePauseHotkey"), (_, __) => EditPauseHotkey());
+                controls.Controls.Add(pauseHotkeyButton);
+                header.Controls.Add(controls);
+                pauseTimer.Tick += (_, __) =>
+                {
+                    if (Stopwatch.GetTimestamp() >= owner.interactivePauseUntil) owner.ResumeInteractiveTriggers();
+                    else RefreshInteractivePause();
+                };
+                Disposed += (_, __) => pauseTimer.Dispose();
+            }
+
+            private void StartInteractivePause()
+            {
+                owner.PauseInteractiveTriggers((int)pauseSeconds.Value);
+            }
+
+            private void RegisterPauseHotkey()
+            {
+                var hotkey = owner.interactivePauseHotkey;
+                if (hotkey == null || hotkey.KeyCode == Keys.None) return;
+                pauseHotkeyRegistered = RegisterHotKey(Handle, PauseHotkeyId, (uint)hotkey.Modifiers | 0x4000, (uint)hotkey.KeyCode);
+                if (!pauseHotkeyRegistered)
+                    AppendOperation(T("InteractiveHotkeyRegisterFailed") + FormatHotkey(hotkey) + " - " + T("InteractivePauseTriggers"));
+            }
+
+            private void EditPauseHotkey()
+            {
+                using (var dialog = new Form { Text = T("InteractivePauseHotkey"), ShowIcon = false, StartPosition = FormStartPosition.CenterParent,
+                    FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false, ClientSize = new Size(500, 158) })
+                {
+                    var panel = new FlowLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(12), FlowDirection = FlowDirection.TopDown, WrapContents = false };
+                    var hotkeyBox = new HotkeyTextBox { Value = owner.interactivePauseHotkey?.Clone(), Width = 460 };
+                    panel.Controls.Add(new Label { Text = T("InteractivePauseHotkeyHint"), AutoSize = true, MaximumSize = new Size(460, 0), Margin = new Padding(3, 3, 3, 10) });
+                    panel.Controls.Add(hotkeyBox);
+                    var buttons = new FlowLayoutPanel { AutoSize = true, Margin = new Padding(3, 12, 3, 3) };
+                    var ok = MakeButton(T("InteractiveOk"), (_, __) =>
+                    {
+                        if (owner.InteractiveControlHotkeyConflict(hotkeyBox.Value, owner.interactiveGroupSwitchHotkey))
+                        {
+                            MessageBox.Show(dialog, T("InteractiveGroupHotkeyConflict"));
+                            hotkeyBox.Focus();
+                            return;
+                        }
+                        dialog.DialogResult = DialogResult.OK;
+                    });
+                    var cancel = MakeButton(T("Cancel"), (_, __) => dialog.DialogResult = DialogResult.Cancel);
+                    buttons.Controls.Add(ok); buttons.Controls.Add(cancel); panel.Controls.Add(buttons);
+                    dialog.Controls.Add(panel); dialog.AcceptButton = ok; dialog.CancelButton = cancel;
+                    UnregisterRouteHotkeys();
+                    try
+                    {
+                        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+                        owner.interactivePauseHotkey = hotkeyBox.Value;
+                        owner.SaveActiveConnectionState();
+                        RefreshPauseHotkeyButton();
+                    }
+                    finally { RegisterRouteHotkeys(); }
+                }
+            }
+
+            private void RefreshPauseHotkeyButton()
+            {
+                string hotkey = FormatHotkey(owner.interactivePauseHotkey);
+                pauseHotkeyButton.Text = T("InteractivePauseHotkey") + (hotkey.Length > 0 ? "  [" + hotkey + "]" : string.Empty);
+            }
+
+            public void RefreshInteractivePause()
+            {
+                if (IsDisposed) return;
+                bool paused = owner.interactivePauseUntil != 0;
+                pauseTimer.Enabled = paused;
+                resumeButton.Enabled = paused;
+                double remaining = (owner.interactivePauseUntil - Stopwatch.GetTimestamp()) / (double)Stopwatch.Frequency;
+                resumeButton.Text = paused ? TF("InteractiveResumeTriggers", Math.Max(0, Math.Ceiling(remaining))) : T("InteractiveResumeNow");
+            }
+
             private Control BuildInteractiveQueuePanel()
             {
                 var panel = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3 };
@@ -364,6 +495,8 @@ namespace OmniVCamController
                     foreach (var request in owner.interactiveTriggerRequests)
                         if (request.IsProjectInvocation && seen.Add(request))
                             add(T("InteractivePendingAction"), request.RouteName, request, string.Join(" → ", request.Entries.Select(FormatInteractiveEntry)));
+                    foreach (var request in OrderInteractiveRequests(owner.interactivePausedProjects))
+                        add(T("InteractiveHeld"), request.RouteName, request, string.Join(" → ", request.Entries.Select(FormatInteractiveEntry)));
                     if (rows.Count == 0) add(T("InteractiveQueueEmpty"), string.Empty, null, string.Empty);
                     bool unchanged = rows.Count == queueView.Items.Count && rows.Select((row, index) =>
                         ReferenceEquals(row.Tag, queueView.Items[index].Tag) &&

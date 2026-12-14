@@ -501,6 +501,15 @@
   <data name="InteractivePendingAction" xml:space="preserve"><value>待處理操作：</value></data>
   <data name="InteractiveQueueEmpty" xml:space="preserve"><value>佇列為空</value></data>
   <data name="InteractiveClearQueue" xml:space="preserve"><value>清空佇列</value></data>
+  <data name="InteractivePauseSeconds" xml:space="preserve"><value>暫停時間（秒）</value></data>
+  <data name="InteractivePauseTriggers" xml:space="preserve"><value>暫停互動項目觸發</value></data>
+  <data name="InteractivePauseHotkey" xml:space="preserve"><value>暫停快捷鍵</value></data>
+  <data name="InteractivePauseHotkeyHint" xml:space="preserve"><value>在下方按下要設定的快捷鍵，按退格鍵或 Delete 清除。重複觸發暫停會按目前設定的時間重新倒數，不會恢復播放。</value></data>
+  <data name="InteractiveResumeNow" xml:space="preserve"><value>立即恢復</value></data>
+  <data name="InteractiveResumeTriggers" xml:space="preserve"><value>立即恢復（剩餘 {0} 秒）</value></data>
+  <data name="InteractiveHeld" xml:space="preserve"><value>等待恢復</value></data>
+  <data name="InteractivePauseStarted" xml:space="preserve"><value>已暫停互動項目觸發 {0} 秒，新觸發的項目將排隊等候。</value></data>
+  <data name="InteractivePauseEnded" xml:space="preserve"><value>已恢復互動項目觸發。</value></data>
   <data name="InteractiveQueuePanel" xml:space="preserve"><value>目前播放與排隊</value></data>
   <data name="InteractiveOperations" xml:space="preserve"><value>操作記錄</value></data>
   <data name="InteractiveLoop" xml:space="preserve"><value>循環</value></data>
@@ -641,7 +650,7 @@
     <value>已存在同名分組，請使用其他名稱。</value>
   </data>
   <data name="InteractiveGroupHotkeyConflict" xml:space="preserve">
-    <value>該快捷鍵已被分組或互動項目使用，請使用其他快捷鍵。</value>
+    <value>該快捷鍵已用於其他互動操作，請使用其他快捷鍵。</value>
   </data>
   <data name="InteractiveConfirmRemoveGroup" xml:space="preserve">
     <value>刪除分組「{0}」及其互動項目和相關轉場？</value>
